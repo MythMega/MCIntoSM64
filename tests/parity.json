@@ -1,0 +1,166 @@
+{
+ "fixtures": [
+  {
+   "path": "sample_test/schem.schem",
+   "size": [
+    11,
+    11,
+    11
+   ],
+   "cells": 718,
+   "faces": 68,
+   "tris": 136,
+   "textures": 7
+  },
+  {
+   "path": "sample_test/structurenbt.nbt",
+   "size": [
+    11,
+    9,
+    11
+   ],
+   "cells": 718,
+   "faces": 70,
+   "tris": 140,
+   "textures": 7
+  },
+  {
+   "path": "sample_test/litematic_test.litematic",
+   "size": [
+    11,
+    10,
+    11
+   ],
+   "cells": 718,
+   "faces": 70,
+   "tris": 140,
+   "textures": 7
+  },
+  {
+   "path": "sample_test/PEP_rocks24.schematic",
+   "size": [
+    45,
+    15,
+    111
+   ],
+   "cells": 4829,
+   "faces": 4982,
+   "tris": 9964,
+   "textures": 8
+  },
+  {
+   "path": "mini_zone_test/structures/hub.schem",
+   "size": [
+    9,
+    4,
+    9
+   ],
+   "cells": 145,
+   "faces": 18,
+   "tris": 36,
+   "textures": 2
+  },
+  {
+   "path": "mini_zone_test/structures/cave.schem",
+   "size": [
+    13,
+    10,
+    13
+   ],
+   "cells": 679,
+   "faces": 34,
+   "tris": 68,
+   "textures": 5
+  },
+  {
+   "path": "mini_feature_test/structures/alpha_world.schem",
+   "size": [
+    32,
+    25,
+    28
+   ],
+   "cells": 11679,
+   "faces": 84,
+   "tris": 168,
+   "textures": 3
+  },
+  {
+   "path": "mini_feature_test/structures/slope_test.schem",
+   "size": [
+    26,
+    22,
+    73
+   ],
+   "cells": 18991,
+   "faces": 102,
+   "tris": 204,
+   "textures": 6
+  }
+ ],
+ "projects": [
+  {
+   "path": "mini_zone_test/mini_zone_test.sm64proj",
+   "name": "Mini Zone Test",
+   "scale": 300,
+   "start_zone": 0,
+   "zones": [
+    {
+     "name": "hub",
+     "size": [
+      9,
+      4,
+      9
+     ],
+     "cells": 145,
+     "faces": 18,
+     "tris": 36,
+     "objects": 2
+    },
+    {
+     "name": "cave",
+     "size": [
+      13,
+      10,
+      13
+     ],
+     "cells": 679,
+     "faces": 34,
+     "tris": 68,
+     "objects": 18
+    }
+   ]
+  },
+  {
+   "path": "mini_feature_test/mini_feature_test.sm64proj",
+   "name": "Mini Feature Test",
+   "scale": 300,
+   "start_zone": 0,
+   "zones": [
+    {
+     "name": "alpha_world",
+     "size": [
+      32,
+      25,
+      28
+     ],
+     "cells": 11679,
+     "faces": 125,
+     "tris": 250,
+     "objects": 8
+    },
+    {
+     "name": "slope_test",
+     "size": [
+      26,
+      22,
+      73
+     ],
+     "cells": 18991,
+     "faces": 95,
+     "tris": 172,
+     "objects": 4
+    }
+   ]
+  }
+ ]
+}

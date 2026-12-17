@@ -1,0 +1,102 @@
+{
+ "version": 7,
+ "name": "Alpha Layers 60",
+ "uid": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+ "build": {
+  "scale": 60,
+  "alpha": true,
+  "collision": true,
+  "optimize": true,
+  "cull": true,
+  "textures": true,
+  "surface": "SURFACE_DEFAULT",
+  "tp_marker": true
+ },
+ "assets_dir": "C:\\Users\\mythm\\source\\repos\\sm64coopdx_mods_from_mc\\texture_minecraft\\assets\\minecraft",
+ "active_zone": 0,
+ "start_zone": 0,
+ "zones": [
+  {
+   "name": "glass_leaves_water",
+   "kind": "hub",
+   "structure": {
+    "name": "alpha_layers60.schem",
+    "ext": ".schem",
+    "size": [
+     20,
+     12,
+     20
+    ],
+    "data": "H4sIAGIFHmsC/+2TwU6EMBCGfyiFLOrF+ETGg4c9mJjocVNxAs0iTWijz+Bb+Wi2y4YEJcoeWDE7XwIpH+0MmT/kWN0XFb0opwuB7IFaq00DQAic3SinenPxHkM+6mdX4SpGeku6rBzO/XJNTRlsjuxO1eQcCQilW4QykNaZhvwy8hXLVlm7eapNsfUm9m/L2puuX27UdlOTeqUgEv85O2FK/yT91jflKBRNkSO9DjXs8VpmSMI4gMuPiFkUMTNgbCxRGpjZ7ftiDLHji+tvU538eZ/orj9C9Az9fi5D181vXjfSl/M46Ty+91hAHotkNI+DnTz4LDMnkkfwT/Pg32QSScf8Tvy+jzliHgnnwXkwzBQ+AaP1J+f2EwAA"
+   },
+   "offset": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "mapping": {
+    "stone": {
+     "target": "stone",
+     "shape": "auto"
+    },
+    "grass_block": {
+     "target": "grass_block",
+     "shape": "auto"
+    },
+    "glass": {
+     "target": "glass",
+     "shape": "auto"
+    },
+    "oak_leaves": {
+     "target": "oak_leaves",
+     "shape": "auto"
+    },
+    "oak_log": {
+     "target": "oak_log",
+     "shape": "auto"
+    },
+    "water": {
+     "target": "water",
+     "shape": "auto"
+    }
+   },
+   "objects": [
+    {
+     "kind": "spawn",
+     "x": 10,
+     "y": 2,
+     "z": 18,
+     "facing": 180
+    },
+    {
+     "kind": "tree",
+     "x": 10,
+     "y": 2,
+     "z": 9
+    },
+    {
+     "kind": "tree",
+     "x": 14,
+     "y": 2,
+     "z": 9
+    },
+    {
+     "kind": "coin",
+     "x": 3,
+     "y": 2,
+     "z": 3
+    },
+    {
+     "kind": "goomba",
+     "x": 5,
+     "y": 2,
+     "z": 4,
+     "facing": 90
+    }
+   ],
+   "world_limit": false,
+   "skybox": -1,
+   "skybox_image": {}
+  }
+ ]
+}

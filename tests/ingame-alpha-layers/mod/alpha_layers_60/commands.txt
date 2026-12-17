@@ -1,0 +1,3 @@
+# teleport to zone 1 glass_leaves_water (hub)
+/alpha_layers_60-warp glass_leaves_water
+

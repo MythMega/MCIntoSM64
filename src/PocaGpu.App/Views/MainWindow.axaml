@@ -1,0 +1,445 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:PocaGpu.App.Views"
+        xmlns:rendering="using:PocaGpu.App.Rendering"
+        x:Class="PocaGpu.App.Views.MainWindow"
+        Title="POC Avalonia GPU — SM64CoopDX Build Editor"
+        Width="1500" Height="880"
+        MinWidth="1280" MinHeight="700"
+        FontSize="12"
+        Background="#15181E">
+
+  <Window.Styles>
+    <Style Selector="TextBox.cell">
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="Padding" Value="3,0"/>
+      <Setter Property="MinHeight" Value="20"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="TextBox.cell:pointerover">
+      <Setter Property="Background" Value="#1E242D"/>
+    </Style>
+    <Style Selector="TextBox.cell:focus">
+      <Setter Property="Background" Value="#26303C"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="BorderBrush" Value="#4F7FBF"/>
+    </Style>
+    <Style Selector="TextBlock.head">
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="Foreground" Value="#93A4B8"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="TextBlock.sep">
+      <Setter Property="Width" Value="1"/>
+      <Setter Property="Background" Value="#3D4A5E"/>
+      <Setter Property="Margin" Value="0,2"/>
+    </Style>
+    <Style Selector="TabItem">
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Padding" Value="10,5"/>
+    </Style>
+    <Style Selector="Button.palette">
+      <Setter Property="Padding" Value="8,4"/>
+      <Setter Property="Margin" Value="0,0,4,4"/>
+    </Style>
+  </Window.Styles>
+
+  <DockPanel>
+    <Menu DockPanel.Dock="Top">
+      <MenuItem Header="Fichier">
+        <MenuItem Header="Nouveau projet" Click="OnNewProject" InputGesture="Ctrl+N"/>
+        <MenuItem Header="Importer une structure…" Click="OnImport" InputGesture="Ctrl+I"/>
+        <MenuItem Header="Ouvrir un projet…" Click="OnOpenProject" InputGesture="Ctrl+O"/>
+        <MenuItem Header="Enregistrer sous…" Click="OnSaveProject" InputGesture="Ctrl+S"/>
+        <Separator/>
+        <MenuItem Header="Compiler" Click="OnCompile"/>
+        <MenuItem Header="Exporter le mod…" Click="OnExport" InputGesture="Ctrl+E"/>
+        <Separator/>
+        <MenuItem Header="Quitter" Click="OnQuit"/>
+      </MenuItem>
+      <MenuItem Header="Affichage">
+        <MenuItem x:Name="PreviewToggle" Header="Rendu 3D" ToggleType="CheckBox"
+                  IsChecked="True" Click="OnTogglePreview"/>
+        <MenuItem Header="Vue surface plein écran" Click="OnTogglePreview"/>
+        <MenuItem Header="Cadrer la surface" Click="OnFitTopView"/>
+        <Separator/>
+        <MenuItem x:Name="RealIconsToggle" Header="Vraies icônes sur le modèle 3D"
+                  ToggleType="CheckBox" IsChecked="True" Click="OnToggleRealIcons"/>
+        <MenuItem x:Name="IconsMenu" Header="Visibilité des icônes"/>
+      </MenuItem>
+
+      <MenuItem Header="Aide">
+        <MenuItem Header="À propos" Click="OnAbout"/>
+      </MenuItem>
+    </Menu>
+
+    <Border DockPanel.Dock="Bottom" Background="#1C2028" Padding="8,4">
+      <TextBlock x:Name="StatusText" Text="prêt" Foreground="#C8D0DC" FontSize="12"/>
+    </Border>
+
+    <!-- three equal columns; the left panel keeps a minimum width -->
+    <Grid Margin="6" ColumnSpacing="6">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" MinWidth="430"/>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+
+      <TabControl Grid.Column="0" MinWidth="430">
+        <TabItem Header="Projet">
+          <ScrollViewer>
+            <StackPanel Margin="8" Spacing="6">
+              <TextBlock Text="Nom du projet"/>
+              <TextBox x:Name="ProjectNameBox" TextChanged="OnProjectNameChanged" LostFocus="OnProjectNameLostFocus"/>
+              <TextBlock Text="Zone de départ" Margin="0,8,0,0"/>
+              <ComboBox x:Name="StartZoneCombo" SelectionChanged="OnStartZoneChanged" HorizontalAlignment="Stretch"/>
+              <TextBlock Text="Compilation" Margin="0,10,0,0" FontWeight="SemiBold"/>
+              <TextBlock x:Name="CompileStats" Foreground="#9FB4C8" TextWrapping="Wrap"/>
+              <Button Content="Compiler" Click="OnCompile" HorizontalAlignment="Stretch"/>
+              <Separator Margin="0,8" Background="#2A3240"/>
+              <TextBlock Text="Échelle (unités SM64 par bloc)"/>
+              <NumericUpDown x:Name="ScaleBox" Minimum="60" Maximum="1500" Increment="10" ValueChanged="OnScaleChanged"/>
+              <TextBlock x:Name="MarioHint" Foreground="#9FB4C8"/>
+              <CheckBox x:Name="AlphaBox" Content="Calque alpha" IsChecked="False" Click="OnSettingClick"/>
+              <CheckBox x:Name="CollisionBox" Content="Collision" IsChecked="True" Click="OnSettingClick"/>
+              <CheckBox x:Name="OptimizeBox" Content="Fusion des faces" IsChecked="True" Click="OnSettingClick"/>
+              <CheckBox x:Name="CullBox" Content="Culling" IsChecked="True" Click="OnSettingClick"/>
+              <CheckBox x:Name="TexturesBox" Content="Textures des blocs (export)" IsChecked="False" Click="OnSettingClick"/>
+              <CheckBox x:Name="TpMarkerBox" Content="Repère de téléporteur" IsChecked="True" Click="OnSettingClick"/>
+              <CheckBox x:Name="DevLogBox" Content="Log dev (console du mod)" IsChecked="False" Click="OnSettingClick"/>
+              <TextBlock Text="Surface par défaut" Margin="0,8,0,0"/>
+              <ComboBox x:Name="ProjectSurfaceCombo" HorizontalAlignment="Stretch" SelectionChanged="OnProjectSurfaceChanged"/>
+              <TextBlock Text="Dossier des textures Minecraft" Margin="0,8,0,0"/>
+              <TextBox x:Name="AssetsBox" IsReadOnly="True"/>
+              <Button Content="Choisir…" Click="OnPickAssets" HorizontalAlignment="Stretch"/>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+
+        <TabItem Header="Zone">
+          <ScrollViewer>
+            <StackPanel Margin="8" Spacing="6">
+              <TextBlock Text="Zone active"/>
+              <ComboBox x:Name="ZoneCombo" SelectionChanged="OnZoneSelected" HorizontalAlignment="Stretch"/>
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <Button Content="+" Click="OnAddZone" Width="36"/>
+                <Button Content="Renommer" Click="OnRenameZone"/>
+                <Button Content="×" Click="OnRemoveZone" Width="36"/>
+              </StackPanel>
+              <ComboBox x:Name="ZoneKindCombo" SelectionChanged="OnZoneKindChanged" HorizontalAlignment="Stretch"/>
+              <Separator Margin="0,8" Background="#2A3240"/>
+              <TextBlock Text="Retourner la structure" FontWeight="SemiBold"/>
+              <TextBlock Text="La structure et tous les objets de la zone tournent ensemble."
+                         FontSize="11" Foreground="#9FB4C8" TextWrapping="Wrap"/>
+              <StackPanel x:Name="TransformButtons" Spacing="4">
+                <WrapPanel>
+                  <Button Classes="palette" Content="↺ Tourner 90°" Click="OnRotateStructureLeft"
+                          ToolTip.Tip="Rotation de 90° dans le sens antihoraire"/>
+                  <Button Classes="palette" Content="↻ Tourner 90°" Click="OnRotateStructureRight"
+                          ToolTip.Tip="Rotation de 90° dans le sens horaire"/>
+                </WrapPanel>
+                <WrapPanel>
+                  <Button Classes="palette" Content="Miroir largeur (X)" Click="OnFlipStructureX"
+                          ToolTip.Tip="Miroir gauche-droite, axe X (largeur)"/>
+                  <Button Classes="palette" Content="Miroir longueur (Z)" Click="OnFlipStructureZ"
+                          ToolTip.Tip="Miroir avant-arrière, axe Z (longueur)"/>
+                </WrapPanel>
+              </StackPanel>
+              <Button x:Name="StarsButton" Content="Étoiles de la zone…" Click="OnEditStars"
+                      HorizontalAlignment="Stretch"/>
+              <TextBlock Text="Ciel de la zone (skybox)" Margin="0,8,0,0"/>
+              <ComboBox x:Name="SkyboxCombo" HorizontalAlignment="Stretch" SelectionChanged="OnSkyboxChanged"/>
+              <TextBlock x:Name="SkyboxImageText" Foreground="#9FB4C8" FontSize="11" TextWrapping="Wrap"/>
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <Button Content="Choisir une image…" Click="OnPickSkyboxImage"/>
+                <Button Content="Retirer l'image" Click="OnClearSkyboxImage"/>
+              </StackPanel>
+              <Separator Margin="0,8" Background="#2A3240"/>
+              <TextBlock Text="Couleurs des blocs gris" FontWeight="SemiBold"/>
+              <TextBlock Text="Couleur multipliée aux textures grises. Chaque zone garde ses propres couleurs."
+                         FontSize="11" Foreground="#9FB4C8" TextWrapping="Wrap"/>
+              <Grid ColumnDefinitions="*,140" RowDefinitions="Auto,Auto,Auto" RowSpacing="4">
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="Feuilles (leaves)" VerticalAlignment="Center"/>
+                <ColorPicker Grid.Row="0" Grid.Column="1" x:Name="LeavesTintPicker" Tag="leaves"
+                             ColorChanged="OnTintColorChanged" IsAlphaEnabled="False" IsAlphaVisible="False"
+                             HorizontalAlignment="Stretch"
+                             ToolTip.Tip="Couleur multipliée aux feuilles grises"/>
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="Herbe (grass)" VerticalAlignment="Center"/>
+                <ColorPicker Grid.Row="1" Grid.Column="1" x:Name="GrassTintPicker" Tag="grass"
+                             ColorChanged="OnTintColorChanged" IsAlphaEnabled="False" IsAlphaVisible="False"
+                             HorizontalAlignment="Stretch"
+                             ToolTip.Tip="Couleur multipliée à short_grass et tall_grass"/>
+                <TextBlock Grid.Row="2" Grid.Column="0" Text="Bloc d'herbe (grass_block)" VerticalAlignment="Center"/>
+                <ColorPicker Grid.Row="2" Grid.Column="1" x:Name="GrassBlockTintPicker" Tag="grass_block"
+                             ColorChanged="OnTintColorChanged" IsAlphaEnabled="False" IsAlphaVisible="False"
+                             HorizontalAlignment="Stretch"
+                             ToolTip.Tip="Couleur multipliée aux textures de grass_block"/>
+              </Grid>
+              <Separator Margin="0,8" Background="#2A3240"/>
+              <TextBlock Text="Infos pièces" FontWeight="SemiBold"/>
+              <StackPanel Orientation="Horizontal">
+                <TextBlock x:Name="CoinYellow" FontSize="14" FontWeight="SemiBold" Foreground="#FFD54F"/>
+                <TextBlock Text=" + " FontSize="14" Foreground="#8A94A6"/>
+                <TextBlock x:Name="CoinRed" FontSize="14" FontWeight="SemiBold" Foreground="#E5484D"/>
+                <TextBlock Text=" + " FontSize="14" Foreground="#8A94A6"/>
+                <TextBlock x:Name="CoinBlue" FontSize="14" FontWeight="SemiBold" Foreground="#42A5F5"/>
+                <TextBlock x:Name="CoinSwitch" FontSize="14" Foreground="#8A94A6"/>
+              </StackPanel>
+              <TextBlock x:Name="CoinFree" Margin="0,6,0,0"/>
+              <TextBlock x:Name="CoinEnemies"/>
+              <TextBlock x:Name="CoinTotal" FontWeight="SemiBold"/>
+              <Separator Margin="0,8" Background="#2A3240"/>
+              <CheckBox x:Name="WorldLimitBox" Content="Limite tangible du monde" IsChecked="True" Click="OnSettingClick"/>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+
+        <TabItem Header="Blocs">
+          <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="8">
+            <Grid Grid.Row="0" ColumnDefinitions="28,1,*,1,52,1,*,1,104" Margin="0,0,0,4">
+              <TextBlock Grid.Column="0" Classes="head" Text=""/>
+              <Border Grid.Column="1" Classes="sep"/>
+              <TextBlock Grid.Column="2" Classes="head" Text="Bloc initial" Margin="4,0"/>
+              <Border Grid.Column="3" Classes="sep"/>
+              <TextBlock Grid.Column="4" Classes="head" Text="Nombre" TextAlignment="Right"/>
+              <Border Grid.Column="5" Classes="sep"/>
+              <TextBlock Grid.Column="6" Classes="head" Text="Remplacement" Margin="4,0"/>
+              <Border Grid.Column="7" Classes="sep"/>
+              <TextBlock Grid.Column="8" Classes="head" Text="Surface" Margin="4,0"/>
+            </Grid>
+
+            <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,4">
+              <TextBox Grid.Column="0" x:Name="BlockFilterBox" Watermark="rechercher un bloc (ex. oak)"
+                       TextChanged="OnBlockFilterChanged"/>
+              <Button Grid.Column="1" x:Name="BlockNameSortButton" Content="Nom" Padding="7,4"
+                      Margin="4,0,0,0" Click="OnBlockNameSort"
+                      ToolTip.Tip="Trier la liste par nom (A → Z)"/>
+              <Button Grid.Column="2" x:Name="BlockShapeFilterButton" Content="Forme : tous" Padding="7,4"
+                      Margin="4,0,0,0" Click="OnBlockShapeFilter"
+                      ToolTip.Tip="Filtrer par forme : plein bloc, escaliers, dalles, pentes, 2D, torches"/>
+            </Grid>
+
+            <ListBox x:Name="BlockList" Grid.Row="2" SelectionChanged="OnBlockSelected">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <Border BorderBrush="#262E3A" BorderThickness="0,0,0,1" Padding="0,3">
+                    <Grid ColumnDefinitions="28,1,*,1,52,1,*,1,104">
+                      <Border Grid.Column="0" Width="24" Height="24" Background="#0E1116" CornerRadius="3">
+                        <Image Source="{Binding Thumb}" Width="22" Height="22" Stretch="Fill"/>
+                      </Border>
+                      <Border Grid.Column="1" Classes="sep"/>
+                      <TextBlock Grid.Column="2" Text="{Binding Short}" ToolTip.Tip="{Binding Name}" Margin="4,0" FontSize="12"
+                                 VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                      <Border Grid.Column="3" Classes="sep"/>
+                      <TextBlock Grid.Column="4" Text="{Binding Count}" TextAlignment="Right" FontSize="12"
+                                 VerticalAlignment="Center" Foreground="#E6C07B"/>
+                      <Border Grid.Column="5" Classes="sep"/>
+                      <TextBlock Grid.Column="6" Text="{Binding Target}" Margin="4,0" FontSize="12"
+                                 VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="#8FC7F5"/>
+                      <Border Grid.Column="7" Classes="sep"/>
+                      <TextBlock Grid.Column="8" Text="{Binding Surface}" Margin="4,0" FontSize="11"
+                                 VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="#9FB4C8"/>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+
+            <StackPanel Grid.Row="3" Spacing="4" Margin="0,6,0,0">
+              <TextBlock x:Name="BlockTargetText" Foreground="#C8D0DC" TextWrapping="Wrap"
+                         Text="Sélectionnez un bloc dans la liste."/>
+              <Button x:Name="PickBlockButton" Content="Choisir le bloc de remplacement…" Click="OnPickBlock"
+                      HorizontalAlignment="Stretch" IsEnabled="False"/>
+              <TextBlock Text="Forme" Margin="0,4,0,0"/>
+              <ComboBox x:Name="ShapeCombo" HorizontalAlignment="Stretch" SelectionChanged="OnMappingChanged"
+                        IsEnabled="False"/>
+              <TextBlock Text="Surface de collision"/>
+              <ComboBox x:Name="SurfaceCombo" HorizontalAlignment="Stretch" SelectionChanged="OnMappingChanged"
+                        IsEnabled="False"/>
+            </StackPanel>
+          </Grid>
+        </TabItem>
+
+        <TabItem Header="Objets">
+          <Grid RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" Margin="8">
+            <StackPanel Grid.Row="0" Spacing="4">
+              <TextBlock Text="Choisir une catégorie, puis cliquer sur la surface pour placer."
+                         TextWrapping="Wrap" Foreground="#9FB4C8" FontSize="11"/>
+              <WrapPanel>
+                <Button Classes="palette" Content="Mobs" Click="OnPaletteMobs"/>
+                <Button Classes="palette" Content="Boss" Click="OnPaletteBosses"/>
+                <Button Classes="palette" Content="Objets" Click="OnPaletteItems"/>
+                <Button Classes="palette" Content="Décor" Click="OnPaletteDecor"/>
+                <Button Classes="palette" Content="Objectifs" Click="OnPaletteGoals"/>
+                <Button Classes="palette" Content="Aucun" Click="OnToolNone"/>
+              </WrapPanel>
+              <TextBlock x:Name="ToolText" Foreground="#7FD1A8" FontSize="12" TextWrapping="Wrap"
+                         Text="Outil : aucun — la carte sélectionne les objets."/>
+            </StackPanel>
+
+            <WrapPanel Grid.Row="1" Margin="0,6,0,0">
+              <Button Classes="palette" Content="Placer au centre" Click="OnPlaceObject"/>
+              <Button Classes="palette" Content="↑" Click="OnFloorUp" ToolTip.Tip="Étage au-dessus"/>
+              <Button Classes="palette" Content="↓" Click="OnFloorDown" ToolTip.Tip="Étage en dessous"/>
+              <Button Classes="palette" Content="Tourner ⟳" Click="OnRotateObject"/>
+              <Button Classes="palette" Content="Supprimer" Click="OnDeleteObject"/>
+              <Button Classes="palette" Content="Dupliquer" Click="OnDuplicateObject"/>
+              <Button Classes="palette" Content="Annuler" Click="OnUndoClick"/>
+              <Button Classes="palette" Content="Rétablir" Click="OnRedoClick"/>
+              <Button x:Name="SignButton" Classes="palette" Content="Texte du panneau…" Click="OnEditSign"
+                      IsVisible="False"/>
+            </WrapPanel>
+
+            <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,4,0,0">
+              <TextBox Grid.Column="0" x:Name="ObjectFilterBox" Watermark="filtrer les objets (ex. coin)"
+                       TextChanged="OnObjectFilterChanged"/>
+              <TabControl x:Name="ObjectOptionsTabs" Grid.Column="1" Margin="6,0,0,0"
+                          MinWidth="250" IsVisible="False">
+                <TabItem Header="Téléport">
+                  <StackPanel Spacing="4" Margin="4">
+                    <StackPanel x:Name="WarpPanel" Orientation="Horizontal" Spacing="4" IsVisible="False">
+                      <TextBlock Text="Téléport →" VerticalAlignment="Center" FontSize="11"/>
+                      <ComboBox x:Name="TeleportTargetCombo" Width="150" SelectionChanged="OnTeleportTargetChanged"/>
+                    </StackPanel>
+                    <StackPanel x:Name="ChannelPanel" Orientation="Horizontal" Spacing="4" IsVisible="False">
+                      <TextBlock Text="Canal" VerticalAlignment="Center" FontSize="11"/>
+                      <TextBox x:Name="ChannelBox" Width="110" Watermark="canal"
+                               LostFocus="OnChannelCommit" KeyDown="OnChannelKey"/>
+                    </StackPanel>
+                  </StackPanel>
+                </TabItem>
+                <TabItem x:Name="ParticlesTab" Header="Paramètres">
+                  <StackPanel Spacing="4" Margin="4">
+                    <CheckBox x:Name="ParticlesBox" Content="Particules" Click="OnParticlesChanged"/>
+                    <TextBlock Text="Étincelles sur le téléporteur." FontSize="11" Foreground="#9FB4C8"/>
+                  </StackPanel>
+                </TabItem>
+              </TabControl>
+              <StackPanel x:Name="StarNamePanel" Grid.Column="1" Margin="6,0,0,0"
+                          Orientation="Horizontal" Spacing="4" IsVisible="False">
+                <TextBlock Text="Nom de l'étoile" VerticalAlignment="Center" FontSize="11"/>
+                <TextBox x:Name="StarNameBox" Width="200" MaxLength="24" Watermark="nom"
+                         LostFocus="OnStarNameCommit" KeyDown="OnStarNameKey"/>
+              </StackPanel>
+            </Grid>
+
+            <Grid Grid.Row="3" ColumnDefinitions="*,1,56,1,56,1,56,1,34" Margin="0,6,0,4">
+              <TextBlock Grid.Column="0" Classes="head" Text="Objet" Margin="2,0"/>
+              <Border Grid.Column="1" Classes="sep"/>
+              <TextBlock Grid.Column="2" Classes="head" Text="X" TextAlignment="Right"/>
+              <Border Grid.Column="3" Classes="sep"/>
+              <TextBlock Grid.Column="4" Classes="head" Text="Y" TextAlignment="Right"/>
+              <Border Grid.Column="5" Classes="sep"/>
+              <TextBlock Grid.Column="6" Classes="head" Text="Z" TextAlignment="Right"/>
+              <Border Grid.Column="7" Classes="sep"/>
+              <TextBlock Grid.Column="8" Classes="head" Text="Dir" TextAlignment="Right"/>
+            </Grid>
+
+            <ListBox x:Name="ObjectList" Grid.Row="4" SelectionChanged="OnObjectSelected">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <Border BorderBrush="#262E3A" BorderThickness="0,0,0,1" Padding="0,2">
+                    <Grid ColumnDefinitions="*,1,56,1,56,1,56,1,34">
+                      <TextBlock Grid.Column="0" Text="{Binding Label}" FontSize="12" Margin="2,0"
+                                 VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                 ToolTip.Tip="{Binding Label}"/>
+                      <Border Grid.Column="1" Classes="sep"/>
+                      <TextBox Grid.Column="2" Classes="cell" Tag="x" Text="{Binding X, Mode=OneWay}"
+                               TextAlignment="Right" LostFocus="OnObjectCoordinateCommit"
+                               GotFocus="OnObjectCellFocused" KeyDown="OnObjectCoordinateKey"/>
+                      <Border Grid.Column="3" Classes="sep"/>
+                      <TextBox Grid.Column="4" Classes="cell" Tag="y" Text="{Binding Y, Mode=OneWay}"
+                               TextAlignment="Right" LostFocus="OnObjectCoordinateCommit"
+                               GotFocus="OnObjectCellFocused" KeyDown="OnObjectCoordinateKey"/>
+                      <Border Grid.Column="5" Classes="sep"/>
+                      <TextBox Grid.Column="6" Classes="cell" Tag="z" Text="{Binding Z, Mode=OneWay}"
+                               TextAlignment="Right" LostFocus="OnObjectCoordinateCommit"
+                               GotFocus="OnObjectCellFocused" KeyDown="OnObjectCoordinateKey"/>
+                      <Border Grid.Column="7" Classes="sep"/>
+                      <TextBlock Grid.Column="8" Text="{Binding Facing}" FontSize="11" TextAlignment="Right"
+                                 VerticalAlignment="Center" Foreground="#9FB4C8"/>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+
+            <TextBlock Grid.Row="5" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="#9FB4C8" FontSize="11"
+                       Text="Cliquer une coordonnée pour la corriger (Entrée valide). Glisser une coordonnée de haut en bas la change par pas de 0,5. Glisser un marqueur dans la vue de dessus le déplace."/>
+          </Grid>
+        </TabItem>
+
+        <TabItem Header="Journal">
+          <Grid RowDefinitions="*,Auto" Margin="8">
+            <TextBox x:Name="LogBox" Grid.Row="0" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap" FontFamily="Consolas"/>
+            <Button Grid.Row="1" Content="Ouvrir le fichier de log" Click="OnOpenLog" Margin="0,4,0,0"/>
+          </Grid>
+        </TabItem>
+      </TabControl>
+
+      <Grid x:Name="TopViewHost" Grid.Column="1" RowDefinitions="*,Auto">
+        <views:TopViewControl x:Name="TopView" Grid.Row="0"/>
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6" Margin="0,4,0,0">
+          <TextBlock Text="Couche bas" VerticalAlignment="Center"/>
+          <Button x:Name="LayerMinDown" Content="−" Tag="min:-1" Click="OnLayerStep"
+                  AutomationProperties.Name="Couche bas moins"
+                  ToolTip.Tip="Une couche de moins (Maj : dix)"/>
+          <TextBox x:Name="LayerMinText" Width="56" TextAlignment="Center"
+                   AutomationProperties.AutomationId="LayerMinValue"
+                   LostFocus="OnLayerTextBlur" KeyDown="OnLayerTextKey"/>
+          <Button x:Name="LayerMinUp" Content="+" Tag="min:1" Click="OnLayerStep"
+                  AutomationProperties.Name="Couche bas plus"
+                  ToolTip.Tip="Une couche de plus (Maj : dix)"/>
+          <TextBlock Text="haute" VerticalAlignment="Center"/>
+          <Button x:Name="LayerMaxDown" Content="−" Tag="max:-1" Click="OnLayerStep"
+                  AutomationProperties.Name="Couche haute moins"
+                  ToolTip.Tip="Une couche de moins (Maj : dix)"/>
+          <TextBox x:Name="LayerMaxText" Width="64" TextAlignment="Center"
+                   AutomationProperties.AutomationId="LayerMaxValue"
+                   LostFocus="OnLayerTextBlur" KeyDown="OnLayerTextKey"/>
+          <Button x:Name="LayerMaxUp" Content="+" Tag="max:1" Click="OnLayerStep"
+                  AutomationProperties.Name="Couche haute plus"
+                  ToolTip.Tip="Une couche de plus (Maj : dix)"/>
+          <Button Content="Ajuster" Click="OnFitTopView"/>
+        </StackPanel>
+      </Grid>
+
+      <Grid x:Name="PreviewColumn" Grid.Column="2" RowDefinitions="Auto,*,Auto">
+        <WrapPanel Grid.Row="0" Margin="0,0,0,4">
+          <Button Content="Rendre" Click="OnRender" Margin="0,0,6,4"/>
+          <CheckBox x:Name="AutoRenderBox" Content="Rendu auto" Click="OnAutoRenderChanged" Margin="0,0,6,4"/>
+          <ComboBox x:Name="RendererCombo" Width="160" SelectionChanged="OnRendererChanged" Margin="0,0,6,4"/>
+          <ComboBox x:Name="FpsLimitCombo" Width="104" SelectionChanged="OnFpsLimitChanged" Margin="0,0,6,4"/>
+          <TextBlock x:Name="BackendText" VerticalAlignment="Center" Foreground="#7FD1A8" Margin="0,0,6,4"/>
+        </WrapPanel>
+
+        <Border x:Name="PreviewHost" Grid.Row="1" ClipToBounds="True" Background="#20242C" CornerRadius="4"
+                Focusable="True" KeyDown="OnPreviewKeyDown"
+                PointerPressed="OnPreviewPressed" PointerMoved="OnPreviewMoved"
+                PointerReleased="OnPreviewReleased" PointerWheelChanged="OnPreviewWheel">
+          <Grid>
+            <!-- the GL control stays visible while it draws: showing it again
+                 after a hide would rebuild its surface and stretch the old frame -->
+            <rendering:GpuPreviewControl x:Name="GpuPreview" IsVisible="False" IsHitTestVisible="False"/>
+            <Image x:Name="PreviewImage" Stretch="Fill" IsVisible="False"/>
+            <rendering:PreviewOverlay x:Name="Overlay"/>
+          </Grid>
+        </Border>
+
+        <StackPanel Grid.Row="2" Spacing="2" Margin="0,4,0,0">
+          <TextBlock x:Name="PreviewStats" Foreground="#9FB4C8" FontSize="11"/>
+          <StackPanel Orientation="Horizontal" Spacing="4">
+            <Button Content=" • " Click="OnViewSide"/>
+            <Button Content="→" Click="OnYawRight"/>
+            <Button Content="←" Click="OnYawLeft"/>
+            <Button Content="↓" Click="OnPitchDown"/>
+            <Button Content="↑" Click="OnPitchUp"/>
+            <Button Content="Défaut" Click="OnViewDefault"/>
+          </StackPanel>
+        </StackPanel>
+      </Grid>
+    </Grid>
+  </DockPanel>
+</Window>

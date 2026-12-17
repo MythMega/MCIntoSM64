@@ -1,0 +1,3 @@
+glslang 16.7.0
+Vulkan-Headers vulkan-sdk-1.4.363.0
+loaded ARB_GL_gl_spirv version 100
