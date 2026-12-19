@@ -2,7 +2,7 @@
 
 Runs the Python reference implementation on the repository fixtures and
 writes sizes, cell counts and mesh statistics to tests/parity.json. The C#
-``pocagpu selftest`` command replays the same fixtures and fails when a value
+``mcintosm64-cli selftest`` command replays the same fixtures and fails when a value
 differs.
 """
 
@@ -11,7 +11,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-APP_DIR = os.path.dirname(HERE)                       # App/POCAvalonia-GPU
+APP_DIR = os.path.dirname(HERE)                       # App/MCintoSM64
 REPO_ROOT = os.path.dirname(os.path.dirname(APP_DIR)) # repo root
 PYTHON_APP = os.path.join(os.path.dirname(APP_DIR), "POCPython-GPU")
 sys.path.insert(0, PYTHON_APP)

@@ -39,7 +39,7 @@ def main():
     csharp_root = os.path.abspath(sys.argv[2])
 
     project = Project.load(project_path)
-    out = tempfile.mkdtemp(prefix="poca-py-")
+    out = tempfile.mkdtemp(prefix="mcintosm64-py-")
     exporter.export_mod(project, out, assets_dir=None, write_project=False)
     python_root = os.path.join(out, os.path.basename(csharp_root))
     if not os.path.isdir(python_root):

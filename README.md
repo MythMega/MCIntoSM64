@@ -1,4 +1,4 @@
-# POCAvalonia-GPU
+# MCintoSM64
 
 C# / Avalonia port of **POCPython-GPU**: an editor that turns a Minecraft
 structure (`.schem`, `.schematic`, `.litematic`, `.nbt`) into a **SM64CoopDX**
@@ -18,24 +18,26 @@ opens unchanged:
 
 | Target | Command | Output |
 | --- | --- | --- |
-| Windows | `build_windows.bat` | `publish/win64/POCAvalonia-GPU.exe` + zip |
-| Linux | `./build_linux_appimage.sh` | `publish/POCAvalonia-GPU-x86_64.AppImage` + tar.gz |
-| macOS | `./build_macos.sh` | `publish/POCAvalonia-GPU-<arch>.app` + zip |
+| Windows | `build_windows.bat` | `publish/win64/MCintoSM64.exe` + zip |
+| Quick test | `fast_build.bat` | `dist/MCintoSM64.exe` (no tests, no zip, needs .NET 9) |
+| Linux | `./build_linux_appimage.sh` | `publish/MCintoSM64-x86_64.AppImage` + tar.gz |
+| macOS | `./build_macos.sh` | `publish/MCintoSM64-<arch>.app` + zip |
 
-Every script runs the build, then the parity selftest, then the publish.
+Every release script runs the build, then the parity selftest, then the publish.
+`fast_build.bat` only builds the editor exe into `dist/` for a quick test.
 The Windows zip is self-contained: the game machine needs no .NET runtime.
 
 ## Run from source
 
 ```bash
-dotnet run --project src/PocaGpu.App            # editor
-dotnet run --project src/PocaGpu.App -- build.sm64proj
-dotnet run --project src/PocaGpu.Cli -- selftest  # headless checks
-dotnet run --project src/PocaGpu.Cli -- export my.sm64proj out/
-dotnet run --project src/PocaGpu.Cli -- bench        # mesh + frame timings
-dotnet run --project src/PocaGpu.Cli -- vulkan f.png # one Vulkan frame + capture
-dotnet run --project src/PocaGpu.Cli -- icons       # 8x8 item icons -> Assets/sm64icons
-dotnet run --project src/PocaGpu.Cli -- inspect <assetsDir> build.schem --export  # block mapping
+dotnet run --project src/MCintoSM64.App            # editor
+dotnet run --project src/MCintoSM64.App -- build.sm64proj
+dotnet run --project src/MCintoSM64.Cli -- selftest  # headless checks
+dotnet run --project src/MCintoSM64.Cli -- export my.sm64proj out/
+dotnet run --project src/MCintoSM64.Cli -- bench        # mesh + frame timings
+dotnet run --project src/MCintoSM64.Cli -- vulkan f.png # one Vulkan frame + capture
+dotnet run --project src/MCintoSM64.Cli -- icons       # 8x8 item icons -> assets/sm64icons
+dotnet run --project src/MCintoSM64.Cli -- inspect <assetsDir> build.schem --export  # block mapping
 ```
 
 ## Rendering
@@ -48,7 +50,7 @@ The 3D preview has four modes, saved in `folders.ini`:
   pass, alpha sorted far-to-near;
 * **GPU (Vulkan)** — same geometry and atlas, drawn by an offscreen Vulkan
   pipeline and copied back as a bitmap. No window system integration is
-  needed, so it also runs headless in `pocagpu`;
+  needed, so it also runs headless in `mcintosm64-cli`;
 * **Logiciel** — the Pillow-equivalent rasteriser (painter's algorithm), used
   when no GPU is available.
 
@@ -81,7 +83,7 @@ releases and checks the log: 63 releases gave 0 orbit frames after a release (2
 orbit frames dropped, GPU, limit 60); the code before the fix showed 4 frames
 landing after a release.
 
-Measured with `pocagpu bench` on a 96×48×96 zone (122 285 cells, 5 099 faces),
+Measured with `mcintosm64-cli bench` on a 96×48×96 zone (122 285 cells, 5 099 faces),
 Windows 11, RTX 4070 Ti SUPER:
 
 | Frame | Software | Vulkan |
@@ -89,7 +91,7 @@ Windows 11, RTX 4070 Ti SUPER:
 | 640×460 | 3.8 ms | 1.7 ms |
 | 1280×960 | 10.8 ms | 3.2 ms |
 
-Mesh compile of that zone: about 85 ms (`pocagpu bench`). The Vulkan frame is
+Mesh compile of that zone: about 85 ms (`mcintosm64-cli bench`). The Vulkan frame is
 fast because the readback buffer uses `HOST_CACHED` memory: the same copy took
 30 ms per frame with write-combined memory.
 
@@ -99,14 +101,14 @@ The project needs no system Vulkan SDK: `tools/install_vulkan_devkit.ps1`
 (PowerShell) downloads `glslang` and the Vulkan headers into
 `third_party/vulkan/` (binary + headers stay in the repository). The loader is
 the driver one (`vulkan-1.dll`). Shaders are GLSL in
-`src/PocaGpu.Core/Render/Shaders/`; `tools/build_shaders.ps1` compiles them to
+`src/MCintoSM64.Core/Render/Shaders/`; `tools/build_shaders.ps1` compiles them to
 SPIR-V and writes `Render/PreviewShaders.g.cs`, so a normal build never needs
 the devkit.
 
 ## Layout
 
 ```
-src/PocaGpu.Core/            no UI: models, NBT readers, mesher, export, render
+src/MCintoSM64.Core/            no UI: models, NBT readers, mesher, export, render
   Models/                    .sm64proj model, object kinds, coin totals
   Structures/Nbt.cs          dependency-free NBT reader (10 tag types)
   Structures/StructureReader 4 Minecraft formats
@@ -121,8 +123,8 @@ src/PocaGpu.Core/            no UI: models, NBT readers, mesher, export, render
   Render/                    software renderer, Vulkan renderer, projection,
                              layer clipping, SPIR-V shaders (Shaders/, .g.cs)
   Icons/ItemIcons.cs         8x8 base-colour icon of every placeable item
-src/PocaGpu.App/             Avalonia 11 window, GPU preview, overlays
-src/PocaGpu.Cli/             headless selftest and export
+src/MCintoSM64.App/             Avalonia 11 window, GPU preview, overlays
+src/MCintoSM64.Cli/             headless selftest and export
 tests/parity.json            Python reference values (regenerate with tools/parity_dump.py)
 tools/parity_dump.py         produces parity.json from the Python app
 tools/texture_parity.py      compares exported PNGs with the Python exporter
@@ -130,7 +132,7 @@ tools/texture_parity.py      compares exported PNGs with the Python exporter
 
 ## Checks
 
-`pocagpu selftest` replays the repository fixtures against `tests/parity.json`:
+`mcintosm64-cli selftest` replays the repository fixtures against `tests/parity.json`:
 sizes, cell counts, face/triangle/texture counts of the mesh, plus zone names,
 scale, start zone and object counts of the two mini projects.
 Regenerate the reference after an intentional change:
@@ -143,9 +145,9 @@ Exported textures can be compared with the Python exporter too (the C# export
 must exist first):
 
 ```bash
-pocagpu export ../../mini_feature_test/mini_feature_test.sm64proj /tmp/poca-export
+mcintosm64-cli export ../../mini_feature_test/mini_feature_test.sm64proj /tmp/mcintosm64-export
 App/POCPython-GPU/.venv/Scripts/python.exe tools/texture_parity.py \
-    ../../mini_feature_test/mini_feature_test.sm64proj /tmp/poca-export
+    ../../mini_feature_test/mini_feature_test.sm64proj /tmp/mcintosm64-export
 ```
 
 Status and remaining gaps: [docs/PORT-STATUS.md](docs/PORT-STATUS.md).

@@ -9,21 +9,21 @@ cd "$HERE"
 VERSION="${VERSION:-0.1.0}"
 
 echo "============================================================"
-echo " POCAvalonia-GPU - macOS build"
+echo " MCintoSM64 - macOS build"
 echo "============================================================"
 
 echo "[1/4] build (Release)..."
-dotnet build PocaGpu.sln -c Release -v q --nologo
+dotnet build MCintoSM64.sln -c Release -v q --nologo
 
 echo "[2/4] parity selftest..."
-dotnet run --project src/PocaGpu.Cli/PocaGpu.Cli.csproj -c Release --no-build -- selftest
+dotnet run --project src/MCintoSM64.Cli/MCintoSM64.Cli.csproj -c Release --no-build -- selftest
 
 bundle() {
     local rid="$1"
     local name="$2"
     echo "[3/4] publish $rid..."
     rm -rf "publish/$rid"
-    dotnet publish src/PocaGpu.App/PocaGpu.App.csproj -c Release -r "$rid" \
+    dotnet publish src/MCintoSM64.App/MCintoSM64.App.csproj -c Release -r "$rid" \
         --self-contained true -p:PublishSingleFile=true \
         -p:IncludeNativeLibrariesForSelfExtract=true \
         -o "publish/$rid"
@@ -34,18 +34,18 @@ bundle() {
     cp -a "publish/$rid/." "$app/Contents/MacOS/"
     rm -f "$app/Contents/MacOS/icon.png"
     # 8x8 item icons of the object palette must sit next to the binary
-    if [ -d Assets/sm64icons ]; then cp -a Assets/sm64icons "$app/Contents/MacOS/sm64icons"; fi
-    cp src/PocaGpu.Core/icon.png "$app/Contents/Resources/icon.png"
+    if [ -d assets/sm64icons ]; then cp -a assets/sm64icons "$app/Contents/MacOS/sm64icons"; fi
+    cp src/MCintoSM64.Core/icon.png "$app/Contents/Resources/icon.png"
 
     cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>POC Avalonia GPU</string>
-  <key>CFBundleDisplayName</key><string>POC Avalonia GPU</string>
-  <key>CFBundleIdentifier</key><string>jmd.pocavalonia.gpu</string>
-  <key>CFBundleExecutable</key><string>POCAvalonia-GPU</string>
+  <key>CFBundleName</key><string>MCintoSM64</string>
+  <key>CFBundleDisplayName</key><string>MCintoSM64</string>
+  <key>CFBundleIdentifier</key><string>jmd.mcintosm64</string>
+  <key>CFBundleExecutable</key><string>MCintoSM64</string>
   <key>CFBundleIconFile</key><string>icon.png</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
@@ -64,7 +64,7 @@ bundle() {
 </plist>
 PLIST
 
-    chmod +x "$app/Contents/MacOS/POCAvalonia-GPU" || true
+    chmod +x "$app/Contents/MacOS/MCintoSM64" || true
     # ad-hoc signature: no certificate needed, Gatekeeper still warns on download
     if command -v codesign >/dev/null 2>&1; then
         codesign --force --deep --sign - "$app" >/dev/null 2>&1 || true
@@ -73,12 +73,12 @@ PLIST
     (cd publish && zip -q -r "$name.zip" "$name.app")
 }
 
-bundle osx-arm64 "POCAvalonia-GPU-arm64"
-bundle osx-x64 "POCAvalonia-GPU-x64"
+bundle osx-arm64 "MCintoSM64-arm64"
+bundle osx-x64 "MCintoSM64-x64"
 
 echo
 echo "BUILD OK"
-echo "  publish/POCAvalonia-GPU-arm64.app"
-echo "  publish/POCAvalonia-GPU-x64.app"
-echo "  publish/POCAvalonia-GPU-arm64.zip"
-echo "  publish/POCAvalonia-GPU-x64.zip"
+echo "  publish/MCintoSM64-arm64.app"
+echo "  publish/MCintoSM64-x64.app"
+echo "  publish/MCintoSM64-arm64.zip"
+echo "  publish/MCintoSM64-x64.zip"

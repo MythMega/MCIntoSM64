@@ -1,4 +1,4 @@
-# Port status — POCPython-GPU → POCAvalonia-GPU
+# Port status — POCPython-GPU → MCintoSM64
 
 Date: 2026-12-09. Reference: `App/POCPython-GPU` (Python 3.11, Tk, numpy,
 moderngl) and `docs/09-editor-rewrite-spec.md` (`F-01..F-79`).
@@ -27,7 +27,7 @@ moderngl) and `docs/09-editor-rewrite-spec.md` (`F-01..F-79`).
 
 ## 2. Verified
 
-`pocagpu selftest`, 108 checks, all pass:
+`mcintosm64-cli selftest`, 108 checks, all pass:
 
 * `.schem` (Sponge v3), `.nbt`, `.litematic`, `.schematic`, plus the five
   `sample_test/` builds and the four mini-project structures: size, cell count,
@@ -77,7 +77,7 @@ line on `mini_feature_test`, `mini_zone_test` and a synthetic torch + multi-page
 sign project. A custom skybox exports 64 `sky_XX.rgba16.png` tiles; the skybox
 block of `model.inc.c` and `areas/1/geo.inc.c` are byte-identical to the Python
 exporter (tile pixels differ by a mean of 0.22 per channel, a rounding
-difference in the Lanczos resize). `pocagpu selftest` also checks the object history: two pushes,
+difference in the Lanczos resize). `mcintosm64-cli selftest` also checks the object history: two pushes,
 undo -> one object, redo -> two objects, and the state survives a reload of
 `clipboard.data` (91 checks in total).
 
@@ -111,9 +111,9 @@ Ordered by user impact:
 
 * The Vulkan path renders offscreen (instance, one graphics queue, one render
   pass, two pipelines, push-constant alpha) and reads the frame back with
-  `HOST_CACHED` memory. `pocagpu vulkan` proves it headless: 400x300, 62 560
+  `HOST_CACHED` memory. `mcintosm64-cli vulkan` proves it headless: 400x300, 62 560
   painted pixels, two frames identical; the editor shows `Vulkan · <ms>`.
-* Measured with `pocagpu bench` (96x48x96 zone, 122 285 cells, 5 099 faces):
+* Measured with `mcintosm64-cli bench` (96x48x96 zone, 122 285 cells, 5 099 faces):
   software 3.8 ms at 640x460 and 10.8 ms at 1280x960; Vulkan 1.7 ms and 3.2 ms.
   The same readback took 30 ms per frame before the `HOST_CACHED` change, so
   the number is measured, not estimated.
@@ -126,8 +126,8 @@ Ordered by user impact:
 * The Vulkan renderer keeps the last frame while the scene signature (camera,
   size, mesh list, texture set) does not change, so a redraw of an unchanged
   preview costs nothing.
-* Icons: `pocagpu icons` writes one 8x8 PNG per placeable item (65 objects, 108
-  blocks) into `Assets/sm64icons/` and nothing else: the palette takes the id,
+* Icons: `mcintosm64-cli icons` writes one 8x8 PNG per placeable item (65 objects, 108
+  blocks) into `assets/sm64icons/` and nothing else: the palette takes the id,
   the letter and the name from `ItemIcons` in memory. Each icon is a two-colour glyph: a base colour and
   a darker copy of it, drawn on a transparent 8x8 mask (coin, dot grid, star,
   mob face, crate, flame, portal, brick, slab, stairs, ...). Objects take the
@@ -194,7 +194,7 @@ Ordered by user impact:
   path cells are culled, keeping the 15/16 height, per-block UVs and collision. Water surfaces sit
   1/16 block lower: visual plane at 15/16, engine `COL_WATER_BOX` level and
   Lua water-override levels lowered by the same amount. Checked by `selftest`
-  (886 checks); not tested in the window or in game.
+  (893 checks); not tested in the window or in game.
 * Slabs merge their coplanar faces and drop their inner faces: two adjacent
   slabs of the same half lose both touching side faces, a top slab over a
   bottom slab loses the two touching horizontal faces, and an opaque slab
@@ -203,7 +203,7 @@ Ordered by user impact:
   side pairs; 24 raw slab faces); a mixed bottom/top row keeps its 12 faces. Slab side faces keep their half-texture UVs and never
   merge with a full cube side or the opposite half. The half-block height and
   the slab collision shape are kept (collision keeps the outer shell only).
-  Checked by `selftest` (886 checks); not tested in the window or in game.
+  Checked by `selftest` (893 checks); not tested in the window or in game.
 * `Dupliquer` (also `Ctrl+D`) copies the selected object to the nearest solid
   neighbour, like the Python editor.
 * A filter box above the object list, and a `Téléport →` destination picker
@@ -387,18 +387,22 @@ Ordered by user impact:
   surface is unchanged. Checked on the schematics, the exported Lua and
   `selftest`; not tested in game.
 * Waterlogged blocks (`waterlogged=true` on slabs, stairs, ...) stay solid
-  (shape, collision, texture) and also join the water volume up to the cell
-  top: a waterlogged bottom slab fills its whole cell and merges its water
-  plane with neighbouring water, a waterlogged stair draws water on the open
-  half opposite its upper step, and a waterlogged top slab or upside-down
-  stair keeps its closed top (no water plane, no level change, not counted as
-  water). Open-top waterlogged cells join `COL_WATER_BOX` and the vertical
-  profiles. In the shipped
-  project this fills 133 surface slab cells in beach (+133 blocks of water
-  surface, boxes 0/1/3 one block larger, still 7 boxes, no profile row) and
-  fixes slab half detection for auto-mapped slabs (`type=top` was rendered as
-  a bottom slab when the mapping stored the catalogue default `slab_bottom`).
-  Checked by `selftest` and the exported beach model; not tested in game.
+  (shape, collision, texture) and count as full water cells over the whole
+  block: any shape (bottom or top slab, normal or upside-down stair,
+  `stairslope`) and any block, including an unknown block such as
+  `horn_coral_wall_fan` or one mapped to `ignore` (the ignored block becomes a
+  plain water cell with no solid geometry). Every waterlogged cell joins the
+  water surface merge, `COL_WATER_BOX` and the vertical profiles.
+  `sample_test/debugwater.schem` now exports a single `COL_WATER_BOX`.
+  Checked by `selftest` and the exported `debugwater` collision; not tested in
+  game.
+* The Lua water override hook accepts queries up to 64 units away (was 1) so
+  the shell quarter step (`find_water_level` up to ~16 units ahead) keeps the
+  right column while Mario rides a shell; the ledge-below-water teleport with a
+  shell is fixed. Death/Exit level returns to the hub at full health: the Lua
+  `HOOK_ON_WARP` sets `health = 0x880`, `healCounter = 0`, `hurtCounter = 0`
+  when `levelNum == ENTRY`. Checked by `selftest` (Lua text); not tested in
+  game.
 * **Retourner la structure** (Zone tab): `↺ Tourner 90°`, `↻ Tourner 90°`,
   `Miroir largeur (X)` (left/right) and `Miroir longueur (Z)` (front/back).
   The whole zone moves together: voxel grid, oriented block states (`facing`,
@@ -409,7 +413,7 @@ Ordered by user impact:
   project saves, reloads and exports normally. Undo/redo (`Ctrl+Z`, `Ctrl+Y`)
   restores the old structure bytes and objects; history snapshots with a
   structure survive a reload. The four buttons are disabled while the active
-  zone has no structure. Checked by `selftest` (886 checks), including a copy
+  zone has no structure. Checked by `selftest` (893 checks), including a copy
   of the shipped `voxelized` spawn zone rotated, reloaded (every cell short
   name and every object position/facing checked) and exported; not tested in
   the window or in game. Minecraft block-entity data (chest contents, sign
@@ -436,7 +440,7 @@ Ordered by user impact:
   `ModExporter` is gone). Old automatic mappings (`spruce_wood -> oak_log`,
   `smooth_sandstone -> sandstone`, `dirt_path -> dirt`, ...) are corrected
   when a project loads; a hand-picked target that differs from the old
-  fallback is kept. Checked by `selftest` (886 checks), including a
+  fallback is kept. Checked by `selftest` (893 checks), including a
   cherry-leaves export; not tested in the window or in game.
 * Imported schematic markers follow the sm64entityviewer datapack:
   `yellow_coin`, `red_coin`, `blue_coin` (true blue coin),
@@ -445,15 +449,33 @@ Ordered by user impact:
   `star_redcoin` and `star_secret` (red-coin and secret star spawn spots),
   `star_boxe` (star box), `coins_boxe`, `shell_boxe` and `hpup_boxe` (coin,
   shell and 1-up boxes), `metalcap_boxe`, `vanishcap_boxe` and `wingcap_boxe`
-  (cap power-up boxes), and every enemy, boss and decor kind under its own tag
+  (cap power-up boxes), the `place/object` kinds under their own tag (`warppipe`,
+  `teleporter`, `secrettp`, `heart`, `oneup`: the datapack has their placement
+  functions, particle files under `zsys/particles/object/` and loop lines),
+  and every enemy, boss and decor kind under its own tag
   (`goomba`, `koopa`, `bobomb`, `boo`, `chuckya`, `thwomp`, `bigbobomb`, ...,
-  `blizzard`, `smallchillbully`, `snowman`).
+  `blizzard`, `chillbully`, `bigchillbully`, `snowman`).
   The structure writer keeps the same markers (with the `sm64` tag) when a
   zone is rotated or mirrored. At import, an enemy, boss or snowman marker drops to
   the highest walkable floor at or below its Y (water, lava, torches and ignored
   blocks such as barriers or fences are not ground; no floor below keeps the
   marker height); other markers keep their height. Checked by `selftest`
-  (886 checks); not tested in Minecraft.
+  (893 checks); not tested in Minecraft.
+* Remembered folders work for every picker: the structure import dialog and
+  the texture picker now start in their saved folder (like the project and
+  export pickers); the structure folder is saved before the file is parsed, so
+  an import that fails keeps the picked path, and the export folder is saved
+  before the export runs. Opening a project remembers its assets folder, and
+  the texture folder is stored as the user picked it and resolved at startup
+  (resource-pack root, `minecraft` folder or assets folder). Checked by
+  `selftest` (893 checks); not tested in the window.
+* The project is renamed **MCintoSM64**: folder `App/MCintoSM64`, solution and
+  projects `MCintoSM64.*`, namespaces `MCintoSM64.*`, app exe `MCintoSM64.exe`,
+  CLI `mcintosm64-cli.exe`, generated Lua header, window title, scripts and docs.
+  The exported-mod level list is `.mcintosm64_levels`; an older export's
+  `.poca_levels` list is still read. The shared
+  `%APPDATA%/JMD/SM64xMinecraft/folders.ini` path and the `.sm64proj` format
+  are unchanged.
 * `Étoiles de la zone…` (Zone tab) sets the order of the star sources and the
   name of each of the six slots. Selecting a star box, a star, a boss, the
   red-coin star spot or the secret star spot in the object list shows
@@ -462,12 +484,20 @@ Ordered by user impact:
   row in the list (`starbox — MY STAR`), with the full label in the tooltip.
   Stored as `star_order` (`o<index>`, `-1` red coin, `-2` secrets) and
   `star_names` in the zone; the export writes the names to
-  `smlua_text_utils_course_acts_replace`. Undo/redo stores the star names and
-  order with the zone state. Checked by `selftest` (886 checks); not tested in
-  the window.
+  `smlua_text_utils_course_acts_replace`. The window's left list now shows the
+  typed name followed by the source type in parentheses (for example
+  `1. Bomb Island (Big Bob-omb)`) and updates as you type, so two stars of the
+  same type stay distinguishable; a custom name moves with its star when the
+  star is reordered with `Monter` / `Descendre`. The automatic five-secret star
+  is labelled `Étoile des 5 secrets`. Undo/redo stores the star names and
+  order with the zone state. Checked by `selftest` (903 checks) for the export
+  side; the window was not opened.
 * Only the controls of the selected object are shown: `Texte du panneau…` for
   a sign, `Téléport →` for a teleporter or a pipe, `Canal` for a secret pad,
   `Nom de l'étoile` for a star source.
+* The object list shows the destination zone name for a warp or pipe
+  (`warppipe → hub`) instead of its zone number; an out-of-range target keeps
+  the `zone N` fallback. Not tested in the window.
 * Leaving the mod is temporary: when the current level is not one of the mod's
   levels, the Lua warps back to the start zone after two seconds.
 * A teleporter enters its zone with one warp, act 1, at the node every level
@@ -499,8 +529,11 @@ Ordered by user impact:
   still on the pad for half a second drifts Mario to the other pad of the same
   channel (3 frames, movement cancelled). The channel is lowercased on blur
   (`ProjectNames.NormalizeChannel`). A export warning is written and both pads
-  are left out when a channel does not name exactly two pads of the zone. The
-  pad spawns `E_MODEL_NONE` now: the blue coin that used to mark it is gone.
+  are   left out when a channel does not name exactly two pads of the zone. A zone
+  with exactly two `secrettp` pads pairs them automatically at export under a
+  unique channel (`auto`, `auto2`...) when they do not already share a
+  non-empty channel. The pad spawns `E_MODEL_NONE` now: the blue coin that
+  used to mark it is gone.
 * Particles are a per-object option now, in the `Paramètres` tab that opens
   with the teleporter controls: `Particules` adds a `bhvSparkleSpawn` 50
   units over that teleporter, classic or secret (`particles` in the object
@@ -567,11 +600,15 @@ Ordered by user impact:
 * New block shape **`stairslope`** (Zone tab, « Forme » list): the block has
   the stair model and textures (two boxes, top/side/bottom textures like
   `stairs`, `half=top` and `facing` kept) but the hitbox of a `slope` (the
-  same wedge as `slope`, in the collision list only). The stair faces never
+  same wedge as `slope`, in the collision list only). Every stair block now
+  defaults to `stairslope` (catalogue entries and auto `*_stairs` mappings);
+  `stairs` stays selectable. Old projects whose saved default `*_stairs`
+  mapping still says `stairs` move to `stairslope` when they load (a hand-picked
+  other target is kept). The stair faces never
   enter the collision list; the wedge is emitted as hidden faces (`Layer =
   "hidden"`, texture `none`) and filtered out of the model, preview and
-  textures. Waterlogged `stairslope` follows the stair rule (water on the open
-  half, upsidedown one keeps its top closed). Preview layer clipping now cuts
+  textures. Waterlogged `stairslope` counts as a full water cell like every
+  waterlogged block. Preview layer clipping now cuts
   the visual-only faces like normal faces. Checked by `selftest`: visual
   faces match `stairs` and hitbox faces match `slope` for the 4 facings and
   both halves, the mesh stats ignore hidden faces, a mapping reloads, plus a
@@ -596,7 +633,7 @@ Ordered by user impact:
   leaves and plants stay cutouts in `mesh_layer_2` (`LAYER_ALPHA`, TEX_EDGE).
   `AlphaBlocks` covers `*_stained_glass`, `tinted_glass`, `slime_block`,
   `copper_grate` and its variants, and the catalogue lists `tinted_glass`, the
-  16 stained glasses and `slime_block` explicitly. Checked by `selftest` (886
+  16 stained glasses and `slime_block` explicitly. Checked by `selftest` (893
   checks), including an export of copper grate + ice + white stained glass
   (layers 2 and 3, exported PNG alpha channels); not tested in the window or
   in game.
@@ -604,7 +641,7 @@ Ordered by user impact:
   water cells for the volume, the `COL_WATER_BOX`, the level and the visible
   water surface (level lowered by 1/16), while their crossed 2D quads stay in
   the solid cells and the alpha layer without collision. Checked by `selftest`
-  (886 checks), including a basin export (water box, layers 2 and 3); not
+  (893 checks), including a basin export (water box, layers 2 and 3); not
   tested in game.
 * Model slots: models spawned or set by engine code with a vanilla id (Mr. I,
   Mr. I iris, Pokey head/body, Eyerok hands, Koopa shell, black Bob-omb, Mr. I
@@ -617,13 +654,13 @@ Ordered by user impact:
   marble, snufit bowling ball (`bowling_ball_geo`, pinned `0xB4`), Mr. Blizzard
   white particle snowball (`white_particle_geo`, `0xA0`), small bully
   and moneybag yellow coins (smoke, explosion, pebble, 1-up and idle water
-  wave are permanent engine models). Checked by `selftest` (886 checks),
+  wave are permanent engine models). Checked by `selftest` (893 checks),
   including exports with and without the moneybag; not tested in game.
 * Ferns (`fern`, `large_fern` both halves) use the grass tint group like
   `short_grass` and `tall_grass`. `copper_grate` (and exposed/weathered/oxidized)
   defaults to `SURFACE_HANGABLE`; `soul_sand` and `soul_soil` default to
   `SURFACE_SLOW` (already automatic), and the automatic surface follows the
-  target block when the source has none. Checked by `selftest` (886 checks),
+  target block when the source has none. Checked by `selftest` (893 checks),
   including an export with `COL_TRI_INIT(SURFACE_SLOW)` and
   `COL_TRI_INIT(SURFACE_HANGABLE)`; not tested in the window or in game.
 * Copper bulbs pick their state texture: `_powered` when `powered=true`, `_lit`
@@ -633,7 +670,7 @@ Ordered by user impact:
   `copper_bulb` keeps the base texture. `sample_test/alltest.schem` now holds 32
   copper bulbs covering the four oxidation stages, waxed and unwaxed, and the
   four `lit`/`powered` states; real import and `BuildCells` are checked by
-  `selftest` (886 checks), including an export with the state PNGs; not tested
+  `selftest` (893 checks), including an export with the state PNGs; not tested
   in game.
 * Mr. Blizzard (`blizzard`) is a new mob: `MODEL_MR_BLIZZARD` (`mr_blizzard_geo`,
   0x56, aliased if the slot is taken), `bhvMrBlizzard`, 3 coins; its snowball
@@ -643,10 +680,11 @@ Ordered by user impact:
   Décor palette and icon category (`DecorKinds`), still 3 coins and floor
   height, and its marker still drops to the floor on import; the datapack
   placement file moved to `place/object/snowman.mcfunction`.
-* The non-boss chill bully is added as `smallchillbully` (`MODEL_CHILL_BULLY`,
-  `chilly_chief_geo`, `bhvSmallChillBully`, 1 coin) next to the boss
-  `chillbully` (`MODEL_BIG_CHILL_BULLY`, `bhvBigChillBully`), which also loads
-  `MODEL_YELLOW_COIN` for its dropped coin. Both carry `BULLY_STYPE_CHILL`,
+* The chill bully kinds are normalized like the bully pair: `chillbully` is
+  the small non-boss one (`MODEL_CHILL_BULLY`, `chilly_chief_geo`,
+  `bhvSmallChillBully`, 1 coin, and `MODEL_YELLOW_COIN` loaded for its
+  dropped coin) and `bigchillbully` is the boss (`MODEL_BIG_CHILL_BULLY`,
+  `bhvBigChillBully`). Both carry `BULLY_STYPE_CHILL`,
   so the vanilla `ChillBullyDeathPosY` (1030 units, Snowman's Land height)
   killed them at spawn in a lower zone: on the first frame the engine runs
   object behaviours before `HOOK_UPDATE`. The generated Lua now sets
@@ -654,21 +692,66 @@ Ordered by user impact:
   `HOOK_ON_LEVEL_INIT` (before the first object update), with the same value
   in `HOOK_UPDATE` as fallback, and `death_y` shares the floor of the
   exported collision death plane. A boss pushed off the level still dies
-  above the death plane and drops its star. Datapack files
-  `place/mob/smallchillbully.mcfunction`, its particle and loop line were
-  added. Checked by `selftest` (886 checks), including the hook placement;
+  above the death plane and drops its star. In the datapack the small chill
+  bully is `place/mob/chillbully.mcfunction`, the boss is
+  `place/boss/bigchillbully.mcfunction`, the other boss placement files moved
+  to `place/boss/`, and the particle files and loop lines follow the new
+  tags. Checked by `selftest` (893 checks), including the hook placement;
   not tested in game.
 * The `Blocs` tab has a search box and two buttons: `Nom` sorts the list A→Z,
   `Forme` cycles the shape filter (plein bloc, escaliers, dalles, pentes, 2D,
   torches); `BlockCatalog.ShapeGroup` classifies a row from its explicit
   mapping shape or its source suffix / target default shape. When the filter
   hides the selected block, the detail panel clears and the shape, surface
-  and replacement controls are disabled. Checked by `selftest` (886 checks);
+  and replacement controls are disabled. Checked by `selftest` (893 checks);
   not tested in the window.
-* The application icon comes from `src/PocaGpu.Core/icon.png`: its multi-size
-  `src/PocaGpu.Core/icon.ico` is embedded in the exe and every window loads it
+* The application icon comes from `src/MCintoSM64.Core/icon.png`: its multi-size
+  `src/MCintoSM64.Core/icon.ico` is embedded in the exe and every window loads it
   (PNG on Linux/macOS); packaging scripts use the same source. The built exe
   icon was extracted and compared; the window was not opened.
+* Stairs mapped to `stairslope` use `SURFACE_NOT_SLIPPERY` (`0x15`) by default,
+  even when the source/target block has another default surface or the project
+  surface is slippery; a surface picked by hand in the Surface column stays in
+  charge. Checked by `selftest`: auto and explicit surfaces of an `oak_stairs`
+  mapping; not tested in game.
+* New `Paramètre` menu (bar and right-click on the left tab panel, `Ctrl+,`)
+  opens a tabbed settings window (`SettingsWindow`). Its first tab « Général »
+  has the « Poser les pièces au sol » box with `Pièce bleue`, `Pièce rouge` and
+  `Pièces` checkboxes (off by default). Each change is saved at once in the
+  shared `folders.ini` (`[settings]`: `ground_blue_coins`, `ground_red_coins`,
+  `ground_yellow_coins`), so it applies to every project. At export time,
+  `CoinGrounder` moves each checked coin to the nearest walkable floor below
+  it; a coin in the air above water goes to the water surface (cell top minus
+  1/16), a coin inside a water cell is not moved. Floors are read from the
+  compiled cells, so the mapping and shape match the exported collision
+  (bottom slab 1/2, top slab/cube/stairs/slope 1, dirt path 15/16; ignored
+  blocks, water and water plants are not floors). Yellow coins include the
+  coins generated by a coin line/circle, and the automatic red-coin star uses
+  the grounded red coins. The project keeps the original object positions.
+  Checked by `selftest`: reload of the three keys, floor/bottom slab/water/
+  waterlogged slab/in-water placement, a coin line and a coin circle above
+  water, level-script coin, Lua blue coin, auto red-coin star and a full export
+  with the switches on; the window and menu were not viewed.
+* New zone kind `Bonus` (`bonus` in the project file, `Bonus` in the Zone tab):
+  a secret course like the switch palaces. It replaces the six vanilla secret
+  levels in order (`pss`/`LEVEL_PSS`/19, `cotmc`/`LEVEL_COTMC`/20,
+  `totwc`/`LEVEL_TOTWC`/21, `vcutm`/`LEVEL_VCUTM`/22, `wmotr`/`LEVEL_WMOTR`/23,
+  `sa`/`LEVEL_SA`/24); beyond six, bonus zones fall back to new levels on
+  course 0 with a warning. The level script writes `SET_REG(19..24)`, the hub
+  gets entry node `0x93..0x98`, and these stars count as castle secret stars
+  in the pause-menu total (engine `save_file.c`: course star slots 19..24 are
+  summed with the secret flags). Course and act names go through
+  `smlua_text_utils_course_acts_replace`, and bonus courses stay out of the
+  coin-score sync (`LEVEL_COURSE` only 1..15) because they have no coin
+  high-score slot. Courses 20..22 normally start Mario with Metal/Wing/Vanish
+  Cap from the course number (`set_mario_initial_cap_powerup`); the generated
+  Lua removes that starting cap once per level load (`HOOK_MARIO_UPDATE`), so a
+  bonus zone starts as normal Mario while a cap picked up inside still works.
+  Checked by `selftest`: project round-trip with a bonus zone, missing-hub fix
+  keeps it, full export under `levels/pss` with `SET_REG(19)`, hub node `0x93`,
+  Lua kind/course/name, the `LEVEL_COURSE` restriction, the cap-removal code
+  and a 7th bonus zone exported as a new level on course 0 with its warning;
+  not tested in game.
 
 ## 5. Deliberate differences
 
@@ -688,7 +771,9 @@ Ordered by user impact:
   (true/false) keeps the 3D icon choice; missing means on. A `hidden_icons` key
   (comma-separated kinds) keeps the icon visibility of the `Affichage` menu;
   the Python app does not write it, so saving `folders.ini` from the Python
-  editor shows every icon again.
+  editor shows every icon again. `ground_blue_coins`, `ground_red_coins` and
+  `ground_yellow_coins` (true/false, off by default) keep the export
+  coin-grounding choices of the Paramètre window in the same file.
 * PNG decode/encode uses SkiaSharp (`Imaging/Bitmap.cs`) instead of Pillow:
   same 16x16 RGBA output, same first-frame rule for animated strips, same
   4x4 average for the fallback colours. SkiaSharp is MIT and already part of

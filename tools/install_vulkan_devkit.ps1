@@ -1,4 +1,4 @@
-# Vulkan devkit for POCAvalonia-GPU
+# Vulkan devkit for MCintoSM64
 #
 # Downloads the parts of the Vulkan devkit this project needs and keeps them
 # inside the repository, so a build does not depend on a system install:
