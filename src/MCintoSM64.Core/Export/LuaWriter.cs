@@ -4,26 +4,43 @@ using MCintoSM64.Core.Models;
 
 namespace MCintoSM64.Core.Export;
 
-/// <summary>One exported zone: its level folder, chunks and precomputed positions.</summary>
-public sealed record LevelPlanEntry(
-    int ZoneIndex,
-    Zone Zone,
+/// <summary>
+/// One exported section: an SM64 area of its parent level. <c>AreaIndex</c>
+/// is the zero-based section index; the engine area number is AreaIndex + 1.
+/// </summary>
+public sealed record AreaPlanEntry(
+    int AreaIndex,
+    ZoneArea Area,
     List<Mesh.Chunk> Chunks,
     Mesh.Vec3d Centre,
     double Scale,
-    int Course,
     IReadOnlyDictionary<int, int> Acts,
-    IReadOnlyList<string> ActNames,
     int SpawnX,
     int SpawnY,
     int SpawnZ,
     int SpawnYaw,
-    double DeathY,
+    double DeathY)
+{
+    public int AreaNumber => AreaIndex + 1;
+}
+
+/// <summary>One exported level: its folder, course, star names and sections.</summary>
+public sealed record LevelPlanEntry(
+    int ZoneIndex,
+    Zone Zone,
+    List<AreaPlanEntry> Areas,
+    double Scale,
+    int Course,
+    IReadOnlyList<string> ActNames,
     string LevelName,
     string LevelConst)
 {
     /// <summary>True when this zone replaces a vanilla level entry (option B).</summary>
     public bool IsVanilla => LevelConst.Length > 0;
+
+    /// <summary>The exported section used when a warp does not name one.</summary>
+    public AreaPlanEntry EntryArea =>
+        Areas.FirstOrDefault(area => area.AreaIndex == Zone.EntryArea) ?? Areas[0];
 }
 
 /// <summary>
@@ -46,7 +63,17 @@ public static class LuaWriter
         {
             LevelPlanEntry entry = plan[i];
             builder.Append($"# teleport to zone {i + 1} {entry.Zone.Name} ({entry.Zone.Kind})\n");
-            builder.Append($"/{slug}-warp {entry.Zone.Name}\n\n");
+            builder.Append($"/{slug}-warp {entry.Zone.Name}\n");
+            foreach (AreaPlanEntry area in entry.Areas.OrderBy(a => a.AreaNumber))
+            {
+                if (area.AreaIndex != entry.EntryArea.AreaIndex)
+                {
+                    builder.Append($"# section {area.Area.Name} (area {area.AreaNumber})\n");
+                    builder.Append($"/{slug}-warp {entry.Zone.Name} {area.Area.Name}\n");
+                }
+            }
+
+            builder.Append('\n');
         }
 
         return builder.ToString();
@@ -71,72 +98,78 @@ public static class LuaWriter
         var stakes = new List<Stake>();
         var secretPads = new List<SecretPad>();
         var teleports = new List<TeleportSpot>();
-        var bossStars = new List<(int ZoneIndex, string Field, double X, double Y, double Z)>();
+        var bossStars = new List<(int ZoneIndex, int Area, string Field, double X, double Y, double Z)>();
         var waterRows = new List<string>();
         int panelNo = 0;
         for (int i = 0; i < plan.Count; i++)
         {
             LevelPlanEntry entry = plan[i];
-            panels.AddRange(LevelObjects.SignPanels(entry.Zone, i + 1, entry.Scale, entry.Centre, ref panelNo));
-            torches.AddRange(LevelObjects.Torches(entry.Zone, project, i + 1, entry.Scale, entry.Centre));
-            stakes.AddRange(LevelObjects.Stakes(entry.Zone, i + 1, entry.Scale, entry.Centre));
-            secretPads.AddRange(LevelObjects.SecretTeleports(
-                entry.Zone, i + 1, entry.Scale, entry.Centre, warnings));
-                        teleports.AddRange(LevelObjects.TeleportSpots(
-                entry.Zone, i + 1, entry.Scale, entry.Centre));
-            var waterCells = ZoneCompiler.BuildCells(entry.Zone, project.Surface);
-            CoinGrounder blueGrounder = CoinGrounder.Create(entry.Zone, waterCells, coinGround);
-            bluecoins.AddRange(LevelObjects.TrueBlueCoins(
-                entry.Zone, i + 1, entry.Scale, entry.Centre, blueGrounder));
-            foreach (WaterOverride over in ZoneCompiler.WaterOverrides(waterCells))
+            foreach (AreaPlanEntry section in entry.Areas.OrderBy(area => area.AreaNumber))
             {
-                int x1 = (int)Math.Round((over.X1 - entry.Centre.X) * entry.Scale);
-                int z1 = (int)Math.Round((over.Z1 - entry.Centre.Z) * entry.Scale);
-                int x2 = (int)Math.Round((over.X2 - entry.Centre.X) * entry.Scale);
-                int z2 = (int)Math.Round((over.Z2 - entry.Centre.Z) * entry.Scale);
-                string segs = string.Join(", ", over.Segments.Select(seg =>
+                int ai = section.AreaNumber;
+                panels.AddRange(LevelObjects.SignPanels(
+                    section.Area, i + 1, section.Scale, section.Centre, ref panelNo, ai));
+                torches.AddRange(LevelObjects.Torches(
+                    section.Area, project, i + 1, section.Scale, section.Centre, ai));
+                stakes.AddRange(LevelObjects.Stakes(section.Area, i + 1, section.Scale, section.Centre, ai));
+                secretPads.AddRange(LevelObjects.SecretTeleports(
+                    section.Area, i + 1, section.Scale, section.Centre, warnings, ai));
+                teleports.AddRange(LevelObjects.TeleportSpots(
+                    section.Area, i + 1, section.Scale, section.Centre, ai));
+                var waterCells = ZoneCompiler.BuildCells(section.Area, project.Surface);
+                CoinGrounder? blueGrounder = CoinGrounder.Create(section.Area, waterCells, coinGround);
+                bluecoins.AddRange(LevelObjects.TrueBlueCoins(
+                    section.Area, i + 1, section.Scale, section.Centre, blueGrounder, ai));
+                foreach (WaterOverride over in ZoneCompiler.WaterOverrides(waterCells))
                 {
-                    (int b, int l) = WaterSegmentUnits(seg, entry.Centre, entry.Scale);
-                    return $"{{ b = {b}, l = {l} }}";
-                }));
-                waterRows.Add(
-                    $"    {{ zi = {i + 1}, x1 = {x1}, z1 = {z1}, x2 = {x2}, z2 = {z2}, " +
-                    $"segs = {{ {segs} }} }},");
-            }
-
-            foreach (PlacedObject obj in entry.Zone.Objects)
-            {
-                if (!LevelObjects.BossStarFields.TryGetValue(obj.Kind, out string? field))
-                {
-                    continue;
+                    int x1 = (int)Math.Round((over.X1 - section.Centre.X) * section.Scale);
+                    int z1 = (int)Math.Round((over.Z1 - section.Centre.Z) * section.Scale);
+                    int x2 = (int)Math.Round((over.X2 - section.Centre.X) * section.Scale);
+                    int z2 = (int)Math.Round((over.Z2 - section.Centre.Z) * section.Scale);
+                    string segs = string.Join(", ", over.Segments.Select(seg =>
+                    {
+                        (int b, int l) = WaterSegmentUnits(seg, section.Centre, section.Scale);
+                        return $"{{ b = {b}, l = {l} }}";
+                    }));
+                    waterRows.Add(
+                        $"    {{ zi = {i + 1}, ai = {ai}, x1 = {x1}, z1 = {z1}, x2 = {x2}, z2 = {z2}, " +
+                        $"segs = {{ {segs} }} }},");
                 }
 
-                (double bx, double by, double bz) = LevelObjects.LevelPointF(
-                    obj.X, obj.Y + LevelObjects.ItemLift, obj.Z, entry.Scale, entry.Centre);
-                // a little above the floor marker, like a vanilla star
-                bossStars.Add((i + 1, field, bx, by + 120, bz));
+                foreach (PlacedObject obj in section.Area.Objects)
+                {
+                    if (!LevelObjects.BossStarFields.TryGetValue(obj.Kind, out string? field))
+                    {
+                        continue;
+                    }
+
+                    (double bx, double by, double bz) = LevelObjects.LevelPointF(
+                        obj.X, obj.Y + LevelObjects.ItemLift, obj.Z, section.Scale, section.Centre);
+                    // a little above the floor marker, like a vanilla star
+                    bossStars.Add((i + 1, ai, field, bx, by + 120, bz));
+                }
             }
         }
 
         string panelRows = string.Join("\n", panels.Select(panel =>
-            $"    {{ zi = {panel.ZoneIndex}, x = {Num(panel.X)}, y = {Num(panel.Y)}, z = {Num(panel.Z)}, " +
+            $"    {{ zi = {panel.ZoneIndex}, ai = {panel.Area}, x = {Num(panel.X)}, y = {Num(panel.Y)}, z = {Num(panel.Z)}, " +
             $"yaw = {panel.Yaw}, dialog = {panel.Dialog}, text = {LuaQuote(panel.Text)} }},"));
         string bluecoinRows = string.Join("\n", bluecoins.Select(coin =>
-            $"    {{ zi = {coin.ZoneIndex}, x = {Num(coin.X)}, y = {Num(coin.Y)}, z = {Num(coin.Z)} }},"));
+            $"    {{ zi = {coin.ZoneIndex}, ai = {coin.Area}, x = {Num(coin.X)}, y = {Num(coin.Y)}, z = {Num(coin.Z)} }},"));
         string torchRows = string.Join("\n", torches.Select(flame =>
-            $"    {{ zi = {flame.ZoneIndex}, x = {Num(flame.X)}, y = {Num(flame.Y)}, z = {Num(flame.Z)}, " +
+            $"    {{ zi = {flame.ZoneIndex}, ai = {flame.Area}, x = {Num(flame.X)}, y = {Num(flame.Y)}, z = {Num(flame.Z)}, " +
             $"model = {flame.Model}, scale = {Num(flame.Scale)} }},"));
         string stakeRows = string.Join("\n", stakes.Select(stake =>
-            $"    {{ zi = {stake.ZoneIndex}, x = {Num(stake.X)}, y = {Num(stake.Y)}, z = {Num(stake.Z)} }},"));
+            $"    {{ zi = {stake.ZoneIndex}, ai = {stake.Area}, x = {Num(stake.X)}, y = {Num(stake.Y)}, z = {Num(stake.Z)} }},"));
         string secretRows = string.Join("\n", secretPads.Select(pad =>
-            $"    {{ zi = {pad.ZoneIndex}, x = {Num(pad.X)}, y = {Num(pad.Y)}, z = {Num(pad.Z)}, " +
+            $"    {{ zi = {pad.ZoneIndex}, ai = {pad.Area}, x = {Num(pad.X)}, y = {Num(pad.Y)}, z = {Num(pad.Z)}, " +
             $"ch = {LuaQuote(pad.Channel)}, tx = {Num(pad.TargetX)}, ty = {Num(pad.TargetY)}, " +
             $"tz = {Num(pad.TargetZ)}, sparkles = {(pad.Particles ? "true" : "false")} }},"));
         string teleportRows = string.Join("\n", teleports.Select(spot =>
-            $"    {{ zi = {spot.ZoneIndex}, x = {Num(spot.X)}, y = {Num(spot.Y)}, " +
+            $"    {{ zi = {spot.ZoneIndex}, ai = {spot.Area}, x = {Num(spot.X)}, y = {Num(spot.Y)}, " +
             $"z = {Num(spot.Z)} }},"));
         string bossRows = string.Join("\n", bossStars.Select(boss =>
-            $"    {{ zi = {boss.ZoneIndex}, field = {LuaQuote(boss.Field)}, " +
+            $"    {{ zi = {boss.ZoneIndex}, ai = {boss.Area}, field = {LuaQuote(boss.Field)}, " +
             $"x = {Num(boss.X)}, y = {Num(boss.Y)}, z = {Num(boss.Z)} }},"));
 
         string template = Template
@@ -155,7 +188,9 @@ public static class LuaWriter
             // Lua tables are 1-based: the plan index 0 is LEVELS[1]
             .Replace("@HUB@", (hubIndex + 1).ToString(CultureInfo.InvariantCulture))
             .Replace("@START@", (startIndex + 1).ToString(CultureInfo.InvariantCulture))
-            .Replace("@START_CODE@", startIndex == hubIndex ? string.Empty : StartCode)
+            .Replace("@START_AREA@", plan[Math.Clamp(startIndex, 0, plan.Count - 1)].EntryArea.AreaNumber
+                .ToString(CultureInfo.InvariantCulture))
+            .Replace("@START_CODE@", StartCode)
             .Replace("@COURSE_SLOTS@", LevelObjects.CourseSlots.ToString(CultureInfo.InvariantCulture))
             .Replace("@RADIUS@", Num(radius))
             .Replace("@HEIGHT@", Num(height))
@@ -164,18 +199,21 @@ public static class LuaWriter
         return template;
     }
 
+    private static int LuaSkyboxValue(ZoneArea area) =>
+        area.Skybox == Zone.SkyboxCustom && area.SkyboxBytes.Length > 0
+            ? 10
+            : area.Skybox is >= 0 and <= 9 ? area.Skybox : -1;
+
     private static string ZoneTable(IReadOnlyList<LevelPlanEntry> plan)
     {
         var builder = new StringBuilder();
         foreach (LevelPlanEntry entry in plan)
         {
             Zone zone = entry.Zone;
+            AreaPlanEntry primary = entry.EntryArea;
             string acts = string.Join(",\n            ", entry.ActNames.Select(LuaQuote));
             string courseName = LuaQuote($"{entry.Course,2} {zone.Name.ToUpperInvariant()}");
             string levelNum = entry.IsVanilla ? entry.LevelConst : "0";
-            int skybox = zone.Skybox == Zone.SkyboxCustom && zone.SkyboxBytes.Length > 0
-                ? 10
-                : zone.Skybox is >= 0 and <= 9 ? zone.Skybox : -1;
             builder.Append("    {\n");
             builder.Append($"        level = \"level_{entry.LevelName}_entry\",\n");
             // A vanilla replacement is already registered by the engine; only
@@ -185,18 +223,32 @@ public static class LuaWriter
             builder.Append($"        kind = \"{ZoneKind.Normalize(zone.Kind)}\",\n");
             builder.Append($"        course = {entry.Course},\n");
             builder.Append($"        course_name = {courseName},\n");
+            builder.Append($"        entry_area = {primary.AreaNumber},\n");
             builder.Append("        acts = {\n");
             builder.Append($"            {acts}\n");
             builder.Append("        },\n");
-            builder.Append($"        world_limit = {(zone.WorldLimit ? "true" : "false")},\n");
-            builder.Append($"        skybox = {skybox},\n");
-            builder.Append($"        death_y = {Num(entry.DeathY)},\n");
-            builder.Append($"        spawn_x = {entry.SpawnX},\n");
-            builder.Append($"        spawn_y = {entry.SpawnY},\n");
-            builder.Append($"        spawn_z = {entry.SpawnZ},\n");
+            // Kept at zone level for old readers: values of the entry section.
+            builder.Append($"        world_limit = {(primary.Area.WorldLimit ? "true" : "false")},\n");
+            builder.Append($"        skybox = {LuaSkyboxValue(primary.Area)},\n");
+            builder.Append($"        death_y = {Num(primary.DeathY)},\n");
+            builder.Append($"        spawn_x = {primary.SpawnX},\n");
+            builder.Append($"        spawn_y = {primary.SpawnY},\n");
+            builder.Append($"        spawn_z = {primary.SpawnZ},\n");
             // the Lua side stores N64 angle units (0x10000 = 360 degrees)
-            int yaw = LevelObjects.Sm64Angle(entry.SpawnYaw);
+            int yaw = LevelObjects.Sm64Angle(primary.SpawnYaw);
             builder.Append($"        spawn_yaw = {yaw},\n");
+            builder.Append("        areas = {\n");
+            foreach (AreaPlanEntry section in entry.Areas.OrderBy(area => area.AreaNumber))
+            {
+                string areaYaw = LevelObjects.Sm64Angle(section.SpawnYaw).ToString(CultureInfo.InvariantCulture);
+                builder.Append($"            [{section.AreaNumber}] = {{ name = {LuaQuote(section.Area.Name)}, " +
+                               $"world_limit = {(section.Area.WorldLimit ? "true" : "false")}, " +
+                               $"skybox = {LuaSkyboxValue(section.Area)}, death_y = {Num(section.DeathY)}, " +
+                               $"spawn_x = {section.SpawnX}, spawn_y = {section.SpawnY}, spawn_z = {section.SpawnZ}, " +
+                               $"spawn_yaw = {areaYaw} }},\n");
+            }
+
+            builder.Append("        },\n");
             builder.Append("    },\n");
         }
 
@@ -398,10 +450,10 @@ end
 id_bhvZoneSecretTp = hook_behavior(nil, OBJ_LIST_DEFAULT, false,
     bhv_zone_secret_tp_init, bhv_zone_secret_tp_loop, MOD .. "_secret_tp")
 
-local function spawn_zone_extras(zi)
+local function spawn_zone_extras(zi, ai)
     local spawned, pads = 0, 0
     for i, p in ipairs(PANELS) do
-        if p.zi == zi then
+        if p.zi == zi and (p.ai or 1) == ai then
             local o = spawn_non_sync_object(id_bhvZonePanel, E_MODEL_WOODEN_SIGNPOST,
                 p.x, p.y, p.z, nil)
             if o ~= nil then
@@ -412,14 +464,14 @@ local function spawn_zone_extras(zi)
         end
     end
     for _, c in ipairs(BLUECOINS) do
-        if c.zi == zi then
+        if c.zi == zi and (c.ai or 1) == ai then
             spawn_non_sync_object(id_bhvZoneBlueCoin, E_MODEL_BLUE_COIN,
                 c.x, c.y, c.z, nil)
             spawned = spawned + 1
         end
     end
     for _, t in ipairs(TORCHES) do
-        if t.zi == zi then
+        if t.zi == zi and (t.ai or 1) == ai then
             local o = spawn_non_sync_object(id_bhvZoneTorch, t.model,
                 t.x, t.y, t.z, nil)
             if o ~= nil then
@@ -429,14 +481,14 @@ local function spawn_zone_extras(zi)
         end
     end
     for _, s in ipairs(STAKES) do
-        if s.zi == zi then
+        if s.zi == zi and (s.ai or 1) == ai then
             spawn_non_sync_object(id_bhvZoneStake, E_MODEL_WOODEN_POST,
                 s.x, s.y, s.z, nil)
             spawned = spawned + 1
         end
     end
     for i, p in ipairs(SECRETPADS) do
-        if p.zi == zi then
+        if p.zi == zi and (p.ai or 1) == ai then
             -- the pad itself is invisible: the build already has its block
             local o = spawn_non_sync_object(id_bhvZoneSecretTp, E_MODEL_NONE,
                 p.x, p.y + 20, p.z, nil)
@@ -452,13 +504,13 @@ local function spawn_zone_extras(zi)
     end
     -- classic teleporters: the Paramètres tab of the object turns the sparkles on
     for _, t in ipairs(TELEPORTS) do
-        if t.zi == zi then
+        if t.zi == zi and (t.ai or 1) == ai then
             spawn_non_sync_object(id_bhvSparkleSpawn, E_MODEL_SPARKLES,
                 t.x, t.y + 50, t.z, nil)
         end
     end
-    dlog(string.format("zone %d extras: %d objects, %d secret pads",
-        zi, spawned + pads, pads))
+    dlog(string.format("zone %d area %d extras: %d objects, %d secret pads",
+        zi, ai, spawned + pads, pads))
 end
 """;
 
@@ -472,20 +524,20 @@ end
 -- boots in the hub (the castle grounds replacement), then this single warp
 -- goes to the selected zone.
 local start_waited = 0
-local start_done = (not network_is_server()) or START == ENTRY
+local start_done = not network_is_server()
 hook_event(HOOK_UPDATE, function()
     if start_done then return end
     local np = gNetworkPlayers[0]
     if np == nil or not np.currAreaSyncValid then return end
-    if np.currLevelNum == START then
+    if np.currLevelNum == START and np.currAreaIndex == START_AREA then
         start_done = true
         return
     end
     start_waited = start_waited + 1
     if start_waited < 30 then return end
     if start_waited == 30 or start_waited % 120 == 0 then
-        dlog("start: warp to level " .. tostring(START))
-        warp_to_level(START, 1, 1)
+        dlog("start: warp to level " .. tostring(START) .. " area " .. tostring(START_AREA))
+        warp_to_level(START, START_AREA, 1)
     end
 end)
 """;
@@ -570,10 +622,10 @@ local BOSS_STARS = {
 
 -- The star positions are plain C fields: write them one by one, a dynamic
 -- string index on a struct is not guaranteed to work.
-local function apply_boss_star_positions(zi)
+local function apply_boss_star_positions(zi, ai)
     local sp = gLevelValues.starPositions
     for _, b in ipairs(BOSS_STARS) do
-        if b.zi == zi then
+        if b.zi == zi and (b.ai or 1) == ai then
             local f = b.field
             if f == "KingBobombStarPos" then
                 sp.KingBobombStarPos.x, sp.KingBobombStarPos.y, sp.KingBobombStarPos.z = b.x, b.y, b.z
@@ -629,6 +681,21 @@ for i, z in ipairs(ZONES) do
     end
 end
 
+-- Resolve a loaded level and engine area (1-based) to its zone, section
+-- table and engine area number. Unknown areas fall back to the entry area.
+local function zone_at(levelNum, areaIdx)
+    local zi = LEVEL_TO_ZONE[levelNum]
+    if zi == nil then return nil, nil, nil end
+    local z = ZONES[zi]
+    local ai = areaIdx or 1
+    local area = z.areas and z.areas[ai] or nil
+    if area == nil then
+        ai = z.entry_area or 1
+        area = z.areas and z.areas[ai] or z
+    end
+    return zi, area, ai
+end
+
 -- Engine water boxes are 2D: a lake box also covers the dry room or the lower
 -- pool under its columns. For the columns where that happens, use the water
 -- segment at the local player's height (dry room: no water; pool under lake:
@@ -643,6 +710,7 @@ hook_event(HOOK_ON_FIND_WATER_LEVEL, function(x, z, _waterLevel)
     if np == nil then return nil end
     local zi = LEVEL_TO_ZONE[np.currLevelNum]
     if zi == nil then return nil end
+    local ai = np.currAreaIndex or 1
     local m = gMarioStates[0]
     if m == nil then return nil end
     -- A shell quarter step asks for the water up to ~16 units ahead of Mario
@@ -650,7 +718,7 @@ hook_event(HOOK_ON_FIND_WATER_LEVEL, function(x, z, _waterLevel)
     if math.abs(m.pos.x - x) > 64 or math.abs(m.pos.z - z) > 64 then return nil end
     local py = m.pos.y
     for _, w in ipairs(WATER_PROFILES) do
-        if w.zi == zi and x >= w.x1 and x < w.x2 and z >= w.z1 and z < w.z2 then
+        if w.zi == zi and (w.ai or 1) == ai and x >= w.x1 and x < w.x2 and z >= w.z1 and z < w.z2 then
             local best = nil
             for _, s in ipairs(w.segs) do
                 if py >= s.b - 10 and (best == nil or s.l > best) then
@@ -701,6 +769,8 @@ end)
 -- at boot and after a game over, so no entry warp is needed for it.
 local ENTRY = LEVELS[@HUB@]
 local START = LEVELS[@START@]
+local START_AREA = @START_AREA@
+local ENTRY_AREA = ZONES[@HUB@] and ZONES[@HUB@].entry_area or 1
 if ENTRY == nil or ENTRY == 0 then
     print("[@SLUG@] the hub did not load: the castle grounds entry is missing")
     ENTRY = LEVEL_CASTLE_GROUNDS
@@ -708,7 +778,7 @@ end
 if START == nil or START == 0 then START = ENTRY end
 gLevelValues.entryLevel = ENTRY
 gLevelValues.exitCastleLevel = ENTRY
-gLevelValues.exitCastleArea = 1
+gLevelValues.exitCastleArea = ENTRY_AREA
 gLevelValues.exitCastleWarpNode = 0x0A
 gLevelValues.fixCollisionBugs = true
 gServerSettings.stayInLevelAfterStar = STAR_STAY_IN_LEVEL
@@ -733,24 +803,26 @@ local BONUS_CAP_FLAGS = {
     [21] = MARIO_WING_CAP,
     [22] = MARIO_VANISH_CAP,
 }
-local cleared_bonus_cap_zone = 0
-local spawned_zone = 0
+local cleared_bonus_key = ""
+local spawned_key = ""
 
 hook_event(HOOK_ON_LEVEL_INIT, function(_type, levelNum, _areaIdx, nodeId, arg)
     if levelNum == 0 and gNetworkPlayers[0] ~= nil then
         levelNum = gNetworkPlayers[0].currLevelNum
     end
     -- a freshly loaded area recreates all objects: allow the extras to spawn
-    spawned_zone = 0
-    cleared_bonus_cap_zone = 0
+    spawned_key = ""
+    cleared_bonus_key = ""
     -- Vanilla chill bullies (small and boss) die below ChillBullyDeathPosY
     -- (1030 units, Snowman's Land height), which kills them at spawn in a
-    -- low zone. Use a limit just above this zone's death plane instead, so
+    -- low zone. Use a limit just above this section's death plane instead, so
     -- a boss pushed off the level still dies and drops its star. This runs
     -- in HOOK_ON_LEVEL_INIT, before the first object update of the level.
-    local zi = LEVEL_TO_ZONE[levelNum]
-    if zi ~= nil then
-        gBehaviorValues.ChillBullyDeathPosY = ZONES[zi].death_y + 100
+    local ai = (_areaIdx ~= nil and _areaIdx > 0) and _areaIdx
+        or (gNetworkPlayers[0] ~= nil and gNetworkPlayers[0].currAreaIndex) or 1
+    local zi, area = zone_at(levelNum, ai)
+    if zi ~= nil and area ~= nil then
+        gBehaviorValues.ChillBullyDeathPosY = area.death_y + 100
     end
     dlog(string.format("level init: level %s, area sync %s, node %s, arg %s",
         tostring(levelNum),
@@ -762,12 +834,17 @@ hook_event(HOOK_MARIO_UPDATE, function(_m)
     local np = gNetworkPlayers[0]
     if np == nil or not np.currAreaSyncValid then return end
     local zi = LEVEL_TO_ZONE[np.currLevelNum]
-    if zi == nil or cleared_bonus_cap_zone == zi then return end
+    if zi == nil then return end
+    local key = tostring(zi) .. ":" .. tostring(np.currAreaIndex or 1)
+    if cleared_bonus_key == key then return end
     local flag = BONUS_CAP_FLAGS[ZONES[zi].course]
-    if flag == nil then return end
-    cleared_bonus_cap_zone = zi
+    if flag == nil then
+        cleared_bonus_key = key
+        return
+    end
     local m = gMarioStates[0]
     if m == nil then return end
+    cleared_bonus_key = key
     if (m.flags & flag) ~= 0 then
         m.flags = m.flags & ~(flag | MARIO_CAP_ON_HEAD)
         m.capTimer = 0
@@ -782,29 +859,28 @@ end)
 -- death, Exit level, Exit to Castle and game over by itself. No
 -- HOOK_BEFORE_WARP and no previous-level state are needed here.
 
--- Skybox override follows the loaded zone.
-local applied_level = nil
+-- Skybox, bounds and extras follow the loaded (level, area) section.
+local applied_key = nil
 hook_event(HOOK_UPDATE, function()
     local np = gNetworkPlayers[0]
     if np == nil or not np.currAreaSyncValid then return end
-    local zi = LEVEL_TO_ZONE[np.currLevelNum]
-    if np.currLevelNum ~= applied_level then
-        applied_level = np.currLevelNum
-        if zi ~= nil then
-            gServerSettings.bouncyLevelBounds = ZONES[zi].world_limit
+    local zi, area, ai = zone_at(np.currLevelNum, np.currAreaIndex or 1)
+    if zi ~= nil and area ~= nil then
+        local key = tostring(np.currLevelNum) .. ":" .. tostring(ai)
+        if key ~= applied_key then
+            applied_key = key
+            gServerSettings.bouncyLevelBounds = area.world_limit
                 and BOUNCY_LEVEL_BOUNDS_ON or BOUNCY_LEVEL_BOUNDS_OFF
         end
-    end
-    if zi ~= nil then
-        set_override_skybox(ZONES[zi].skybox)
-        apply_boss_star_positions(zi)
+        set_override_skybox(area.skybox)
+        apply_boss_star_positions(zi, ai)
         -- Fallback when the level init hook could not resolve the zone.
-        gBehaviorValues.ChillBullyDeathPosY = ZONES[zi].death_y + 100
-    end
-    if zi ~= nil and spawned_zone ~= zi then
-        spawned_zone = zi
-        dlog(string.format("zone %d loaded (level %d)", zi, np.currLevelNum))
-        spawn_zone_extras(zi)
+        gBehaviorValues.ChillBullyDeathPosY = area.death_y + 100
+        if spawned_key ~= key then
+            spawned_key = key
+            dlog(string.format("zone %d area %d loaded (level %d)", zi, ai, np.currLevelNum))
+            spawn_zone_extras(zi, ai)
+        end
     end
 end)
 
@@ -844,9 +920,9 @@ local warp_cooldown = 0
 -- (WARP_NODE 0x0A). No act-0 attempt: a level that starts in act 0 without a
 -- star-select screen would leave Mario in a level that never really begins.
 -- A refused warp keeps Mario where he stands, so he is never stranded.
-local function enter_zone(target)
+local function enter_zone(target, area)
     if target == nil or target == 0 then return false end
-    return warp_to_level(target, 1, 1) == true
+    return warp_to_level(target, area or 1, 1) == true
 end
 
 local function bhv_zone_warp_init(o)
@@ -859,8 +935,9 @@ local function bhv_zone_warp_loop(o)
     -- a pipe is a mouth trigger: 90 units radius, from 40 units under the base
     -- to the top of the pipe. The low beh-params bit marks it (see the warp
     -- OBJECT lines of the level script).
-    local pipe = (o.oBehParams & 0xFFFF) == 1
-    local zi = o.oBehParams >> 16
+    local pipe = (o.oBehParams & 1) == 1
+    local zi = (o.oBehParams >> 16) & 0xFFFF
+    local targetArea = ((o.oBehParams >> 1) & 0x3F) + 1
     local target = LEVELS[zi + 1]
     if target == nil or target == 0 then return end
     local m = gMarioStates[0]
@@ -880,9 +957,9 @@ local function bhv_zone_warp_loop(o)
     end
     if inRange then
         -- a refused warp is retried after a short pause, never every frame
-        local ok = enter_zone(target)
-        dlog(string.format("teleporter%s zone %d -> level %d: warp %s, mario (%.0f, %.0f, %.0f)",
-            pipe and " (pipe)" or "", zi + 1, target, tostring(ok), m.pos.x, m.pos.y, m.pos.z))
+        local ok = enter_zone(target, targetArea)
+        dlog(string.format("teleporter%s zone %d area %d -> level %d: warp %s, mario (%.0f, %.0f, %.0f)",
+            pipe and " (pipe)" or "", zi + 1, targetArea, target, tostring(ok), m.pos.x, m.pos.y, m.pos.z))
         warp_cooldown = ok and 90 or 30
     end
 end
@@ -935,7 +1012,7 @@ hook_event(HOOK_UPDATE, function()
     end
 end)
 
--- Chat command: /@SLUG@-warp <zone>
+-- Chat command: /@SLUG@-warp <zone> [section]
 local function zone_index_from_name(text)
     text = string.lower(text or "")
     for i, z in ipairs(ZONES) do
@@ -944,31 +1021,52 @@ local function zone_index_from_name(text)
     return nil
 end
 
-hook_chat_command(MOD .. "-warp", "<zone> warp to one of this mod's zones", function(msg)
-    local name = string.lower(string.match(msg or "", "^%s*(.-)%s*$") or "")
-    if name == "" then
+local function area_number_from_name(zi, text)
+    local z = ZONES[zi]
+    if z == nil or z.areas == nil then return nil end
+    local wanted = string.lower(text or "")
+    local first = nil
+    for ai, area in pairs(z.areas) do
+        if first == nil then first = ai end
+        if string.lower(area.name or "") == wanted then return ai end
+    end
+    if wanted == "" then return z.entry_area or first or 1 end
+    return nil
+end
+
+hook_chat_command(MOD .. "-warp", "<zone> [section] warp to one of this mod's zones", function(msg)
+    local zoneName, areaName = string.match(msg or "", "^%s*(%S+)%s*(.-)%s*$")
+    zoneName = string.lower(zoneName or "")
+    areaName = string.match(areaName or "", "^%s*(.-)%s*$") or ""
+    if zoneName == "" then
         local names = {}
         for i, z in ipairs(ZONES) do names[i] = z.name end
         djui_chat_message_create("[" .. MOD .. "] zones: " .. table.concat(names, ", "))
-        djui_chat_message_create("[" .. MOD .. "] usage: /" .. MOD .. "-warp <zone>")
+        djui_chat_message_create("[" .. MOD .. "] usage: /" .. MOD .. "-warp <zone> [section]")
         return true
     end
-    local index = zone_index_from_name(name)
+    local index = zone_index_from_name(zoneName)
     if index == nil then
-        djui_chat_message_create("[" .. MOD .. "] unknown zone: " .. name)
+        djui_chat_message_create("[" .. MOD .. "] unknown zone: " .. zoneName)
+        return true
+    end
+    local areaNumber = area_number_from_name(index, areaName)
+    if areaNumber == nil then
+        djui_chat_message_create("[" .. MOD .. "] unknown section: " .. areaName)
         return true
     end
     local level = LEVELS[index]
     if level == nil or level == 0 then
-        djui_chat_message_create("[" .. MOD .. "] zone " .. name .. " is not loaded")
+        djui_chat_message_create("[" .. MOD .. "] zone " .. zoneName .. " is not loaded")
         return true
     end
-    if not enter_zone(level) then
-        djui_chat_message_create("[" .. MOD .. "] could not warp to " .. name)
+    if not enter_zone(level, areaNumber) then
+        djui_chat_message_create("[" .. MOD .. "] could not warp to " .. zoneName)
         return true
     end
     warp_cooldown = 90
-    djui_chat_message_create("[" .. MOD .. "] warping to " .. name)
+    local target = areaName ~= "" and (zoneName .. " / " .. areaName) or zoneName
+    djui_chat_message_create("[" .. MOD .. "] warping to " .. target)
     return true
 end)
 

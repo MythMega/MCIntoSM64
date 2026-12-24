@@ -14,7 +14,7 @@ moderngl) and `docs/09-editor-rewrite-spec.md` (`F-01..F-79`).
 | `exporter.py` (mesh part) | `Export/ZoneCompiler.cs` | ported (cells, water volumes, chunks) |
 | `export_c.py` | `Export/LevelCExporter.cs` | ported byte-for-byte logic (same text) |
 | `exporter.py` (mod part) | `Export/ModExporter.cs`, `Export/LevelObjects.cs`, `Export/LuaWriter.cs` | ported for levels, objects, textures, `main.lua`, `commands.txt` |
-| `project.py` | `Models/Project.cs`, `Models/ProjectNames.cs` | ported, v7 JSON, migrations v1→v7 |
+| `project.py` | `Models/Project.cs`, `Models/ProjectNames.cs` | ported, v8 JSON (parent level + sections), migrations v1→v8 |
 | `folders.py` | `App/Folders.cs` | ported, same INI path |
 | `logs.py` | `App/Log.cs` | ported (rotating file + ring buffer) |
 | `preview.py` | `Render/SoftwarePreviewRenderer.cs`, `Render/PreviewProjection.cs`, `Render/PreviewClipper.cs` | ported |
@@ -34,7 +34,8 @@ moderngl) and `docs/09-editor-rewrite-spec.md` (`F-01..F-79`).
   faces, triangles and texture count **identical to the Python reference**
   (`tests/parity.json`, written by `tools/parity_dump.py`);
 * the two `.sm64proj` (v7) mini projects load with the same zone names, scale,
-  start zone, object counts and mesh statistics;
+  start zone, object counts and mesh statistics (a v7 zone becomes a level with
+  one section named `section_1`);
 * project serialize → parse round-trip keeps zones, scale, names and objects;
 * mesher invariants: 10×10×10 cube = 600 faces / 1200 triangles without
   merging, 6 faces / 12 triangles with greedy merging;
@@ -174,20 +175,35 @@ Ordered by user impact:
 * Signs, true blue coins and torch flames are now written to `main.lua`
   (`PANELS`, `BLUECOINS`, `TORCHES` tables plus the panel, blue-coin and torch
   behaviours), so the `not exported by this port yet` warnings are gone.
-* `Ciel de la zone (skybox)`: the nine engine skies (plus none and default) and
-  a custom image (`Choisir une image…`, 16 MB max). A custom image exports 64
-  `sky_XX.rgba16.png` tiles and a `GEO_BACKGROUND(<lvl>_sky_ptrlist, …)` line,
-  and the Lua zone entry uses skybox 10.
-* `Couleurs des blocs gris` (Zone tab): three colour pickers set the colour
-  multiplied into grey leaves, grass (`short_grass`, `tall_grass`) and
-  `grass_block` textures. Defaults are the historical tints (`#59AE30`,
-  `#59AE30`, `#91BD59`). Each zone stores its own `tints` object in the
-  `.sm64proj` (written only when it differs from the defaults), so one mod can
-  give each level its own colours. Preview, block thumbnails, top view, flat
-  export and textured export (per-zone `tex_XX.rgba16.png`) all use the zone's
-  colours. For `grass_block`, the side is a composite: `grass_block_side.png`
-  (dirt) stays untouched and only `grass_block_side_overlay.png` is multiplied
-  by the colour; preview, averages and exported PNGs share it. `dirt_path` is
+* `Ciel de la section (skybox)` (Section tab): the nine engine skies (plus none
+  and default) are stored per section and exported per area (the Lua hook calls
+  `set_override_skybox` with the loaded section's sky). A custom image
+  (`Choisir une image…`, 16 MB max, shared by the whole level: the first image
+  found is used) exports 64 `sky_XX.rgba16.png` tiles and a
+  `GEO_BACKGROUND(<lvl>_sky_ptrlist, …)` line, and the Lua entry uses skybox 10.
+* `Couleurs des blocs gris` (Section tab): four colour pickers set the colour
+  multiplied into grey leaves, grass (`short_grass`, `tall_grass`),
+  `grass_block` and water (`water_still`, `water_flow`) textures. Defaults are
+  the historical tints (`#59AE30`, `#59AE30`, `#91BD59`, `#5096FF`). Tinting
+  only multiplies R, G and B, so the alpha of water is kept in the preview and
+  in the exported PNG (checked by `selftest`). Each zone stores its own
+  `tints` object in the `.sm64proj` (written only when it differs from the
+  defaults), so each section (and each level) can have its own colours.
+  Preview, block thumbnails, top view, flat export and textured export all
+  use the section's colours; in a multi-section level a tinted texture used
+  with different section colours gets one `tex_XX.rgba16.png` per colour and
+  each section's mesh reads its own slots (untinted textures stay shared).
+  For `grass_block`, the side
+  is a composite: `grass_block_side.png` (dirt) stays untouched and only
+  `grass_block_side_overlay.png` is multiplied by the colour; preview, averages
+  and exported PNGs share it.
+* `Preset` button next to the colours: opens a popup with the built-in presets
+  `default`, `Summer`, `Winter`, `early_autumn`, `late_autumn`, `pinkworld`,
+  `magical` and `ashes`. Applying a preset changes only the four colours of
+  the section. The popup can save the current four colours as a custom preset
+  (a second popup shows the colour recap and asks for a name) in
+  `%APPDATA%/JMD/SM64xMinecraft/tint_presets/*.json`, and delete custom
+  presets; built-in presets can never be deleted or overwritten. `dirt_path` is
   a 15/16-high block (shape `path`, side UV skips the transparent top row of
   `dirt_path_side.png`) in preview, model, collision and editor floors; coplanar
   path faces merge into larger quads and shared inner sides between adjacent
@@ -223,8 +239,11 @@ Ordered by user impact:
   (`PickerWindow<T>`): same search, same buttons, one place to fix behaviour.
 * The left tabs are `Projet` (project name, start zone, compile, scale, alpha,
   collision, face merge, culling, block textures, teleporter marker, default
-  surface, Minecraft folder), `Zone` (active zone, **Retourner la structure**,
-  skybox, coin panel, world limit), `Blocs`, `Objets` and `Journal`.
+  surface, Minecraft folder), `Zone` (active zone, zone type hub/level/bonus,
+  level stars, section tree with `Modifier la section sélectionnée → Objets`,
+  arrival section and active section pickers), `Section` (parent level picker,
+  **Retourner la structure**, skybox, grey block colours, coin panel, world
+  limit), `Blocs`, `Objets` and `Journal`.
 * The build offset is gone (December 2026): there is no `Décalage du build`
   field and no Shift + drag of the whole build. Every zone sits at 0/0. The
   project file no longer writes an `offset` array, and an old project that has
@@ -261,7 +280,7 @@ Ordered by user impact:
   way the top of the screen points), Down back, Left and Right strafe by 32 px.
   Holding the right button and dragging turns the view (yaw and pitch), like a
   first-person camera; the left button keeps the same drag.
-* The `Zone` tab shows the coin panel of the Python editor: yellow + red + blue
+* The `Section` tab shows the coin panel of the Python editor: yellow + red + blue
   counts (`n (m IP)` for the switch coins), then the value of the free coins,
   the value of the enemy coins and the level total. A value is red below 100
   coins, yellow when the level reaches 100 with it, green from 100
@@ -403,7 +422,7 @@ Ordered by user impact:
   `HOOK_ON_WARP` sets `health = 0x880`, `healCounter = 0`, `hurtCounter = 0`
   when `levelNum == ENTRY`. Checked by `selftest` (Lua text); not tested in
   game.
-* **Retourner la structure** (Zone tab): `↺ Tourner 90°`, `↻ Tourner 90°`,
+* **Retourner la structure** (Section tab): `↺ Tourner 90°`, `↻ Tourner 90°`,
   `Miroir largeur (X)` (left/right) and `Miroir longueur (Z)` (front/back).
   The whole zone moves together: voxel grid, oriented block states (`facing`,
   `axis`, `rotation`, stair `shape`, door `hinge`, fence sides), structure
@@ -476,7 +495,7 @@ Ordered by user impact:
   `.poca_levels` list is still read. The shared
   `%APPDATA%/JMD/SM64xMinecraft/folders.ini` path and the `.sm64proj` format
   are unchanged.
-* `Étoiles de la zone…` (Zone tab) sets the order of the star sources and the
+* `Étoiles du niveau…` (Zone tab) sets the order of the star sources and the
   name of each of the six slots. Selecting a star box, a star, a boss, the
   red-coin star spot or the secret star spot in the object list shows
   `Nom de l'étoile`: edit the name of that star's slot there (24 characters
@@ -713,7 +732,8 @@ Ordered by user impact:
   even when the source/target block has another default surface or the project
   surface is slippery; a surface picked by hand in the Surface column stays in
   charge. Checked by `selftest`: auto and explicit surfaces of an `oak_stairs`
-  mapping; not tested in game.
+  mapping, and the exported collision (`SURFACE_NOT_SLIPPERY` by default,
+  explicit surface kept); not tested in game.
 * New `Paramètre` menu (bar and right-click on the left tab panel, `Ctrl+,`)
   opens a tabbed settings window (`SettingsWindow`). Its first tab « Général »
   has the « Poser les pièces au sol » box with `Pièce bleue`, `Pièce rouge` and
@@ -726,12 +746,15 @@ Ordered by user impact:
   compiled cells, so the mapping and shape match the exported collision
   (bottom slab 1/2, top slab/cube/stairs/slope 1, dirt path 15/16; ignored
   blocks, water and water plants are not floors). Yellow coins include the
-  coins generated by a coin line/circle, and the automatic red-coin star uses
-  the grounded red coins. The project keeps the original object positions.
+  coins generated by a coin line/circle; a line/circle placed inside water
+  keeps its generated coins at their height, and the automatic red-coin star
+  uses the grounded red coins. The project keeps the original object positions.
+  The editor and the CLI exports (`export`, `import`, `inspect --export`) read
+  the three switches from `folders.ini`.
   Checked by `selftest`: reload of the three keys, floor/bottom slab/water/
   waterlogged slab/in-water placement, a coin line and a coin circle above
-  water, level-script coin, Lua blue coin, auto red-coin star and a full export
-  with the switches on; the window and menu were not viewed.
+  and inside water, level-script coin, Lua blue coin, auto red-coin star and a
+  full export with the switches on; the window and menu were not viewed.
 * New zone kind `Bonus` (`bonus` in the project file, `Bonus` in the Zone tab):
   a secret course like the switch palaces. It replaces the six vanilla secret
   levels in order (`pss`/`LEVEL_PSS`/19, `cotmc`/`LEVEL_COTMC`/20,
@@ -752,6 +775,55 @@ Ordered by user impact:
   Lua kind/course/name, the `LEVEL_COURSE` restriction, the cap-removal code
   and a 7th bonus zone exported as a new level on course 0 with its warning;
   not tested in game.
+
+### Multi-section levels (areas)
+
+A zone is now a parent level (hub, level or bonus, with its course and six
+stars) holding sections (`ZoneArea`). Sections are the SM64 areas of that
+level, in list order (engine areas 1..15); one section can be marked as the
+entry area. Projects are written in version 8 (`areas[]` per zone, `entry_area`,
+`active_area`, `target_area` on teleporters); version 7 and older projects load
+with one section.
+
+* Each section has its own structure, mapping, objects, skybox, world limit and
+  tints. Each section's four colours tint its own exported texture PNGs: a
+  tinted texture used with different colours gets one PNG per colour and each
+  section's mesh reads its own slots; untinted textures stay shared. Red coins,
+  the red-coin star and the five secrets are checked and exported per section,
+  so a level can hold one complete red-coin star and one five-secret star per
+  area. All star sources still share the six course star slots of the parent;
+  keys of sections other than the first are prefixed `a<section>:`.
+* Teleporters (`Téléport →` combo) target a grouped `Zone › Section`
+  destination. A warp to the same section is ignored.
+* Export writes one `model.inc.c` per level, `areas/<n>/{geo,collision,macro}.inc.c`
+  per section, a `script.c` with one `AREA(n, ...)` block per section, a
+  `WARP_NODE` with the destination area for vanilla targets, and area bits in
+  the Lua warp parameters for new levels. The Lua tables and hooks are indexed
+  by `(level, area)` (`zi`, `ai`), and `/slug-warp <zone> [section]` accepts a
+  section name. Hub entry nodes remember the hub section that holds the marker.
+* Interface: the `Zone` tab holds the active zone, zone type (Hub/Niveau/Bonus),
+  level stars, the section tree (add, rename, remove, move up/down, preflight
+  check, and `Modifier la section sélectionnée → Objets` which opens the Objets
+  tab on that zone and section), the arrival section picker and the active
+  section picker. The `Section` tab holds the `Parent` picker (moves the active
+  section, with its objects, to another level; teleporters that pointed at it
+  follow it, an old level that had only this section keeps an empty one, and
+  the stale undo/redo entries of the old level are dropped),
+  structure rotation, per-section skybox, grey block colours, coin panel and
+  world limit. The import dialog offers: replace the current section, new
+  section in the current level, new parent level, or cancel. Undo/redo records
+  and selects the section of the entry.
+* Checked by `selftest` (1049 checks): per-section tinted texture PNGs and
+  flat colours (shared colour reused, untinted texture single, each section
+  reads its own model slots, grass_block side composite per section, halved
+  texture with one 8x8 PNG per colour), v7→v8 migration, section round-trip,
+  target and star-order remapping, moving a section to another parent level
+  (and dropping stale undo/redo entries of the old level), per-section red
+  coins/secrets and preflight, parent star slots/names, a two-section export
+  with two areas, per-section engine skies in the C geo and Lua table, hub
+  return to the second hub area, Lua tables/hooks by `(zi, ai)` and a
+  new-level area warp encoding.
+  The window, the import dialog and in-game behaviour were not tested.
 
 ## 5. Deliberate differences
 

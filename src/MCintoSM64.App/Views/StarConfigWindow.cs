@@ -13,29 +13,18 @@ namespace MCintoSM64.App.Views;
 /// </summary>
 public sealed class StarConfigWindow : Window
 {
-    private readonly List<(string Key, string Kind, int Index)> _sources;
+    private readonly List<LevelObjects.LevelStarSource> _sources;
+    private readonly bool _multi;
     private readonly ListBox _list = new();
     private readonly TextBox[] _names = new TextBox[LevelObjects.MaxStarSlots];
 
     private StarConfigWindow(Zone zone)
     {
-        _sources = LevelObjects.StarSources(zone);
+        _multi = zone.Areas.Count > 1;
+        _sources = LevelObjects.LevelStarSources(zone);
         string[] existing = Enumerable.Range(0, LevelObjects.MaxStarSlots)
             .Select(i => i < zone.StarNames.Count ? zone.StarNames[i] ?? "" : "")
             .ToArray();
-
-        if (zone.StarOrder.Count > 0)
-        {
-            var rank = new Dictionary<string, int>(StringComparer.Ordinal);
-            for (int i = 0; i < zone.StarOrder.Count; i++)
-            {
-                rank.TryAdd(zone.StarOrder[i], i);
-            }
-
-            _sources = _sources
-                .OrderBy(source => rank.TryGetValue(source.Key, out int value) ? value : int.MaxValue)
-                .ToList();
-        }
 
         Title = $"Étoiles de {zone.Name}";
         Icon = AppIcon.Load();
@@ -62,7 +51,7 @@ public sealed class StarConfigWindow : Window
 
         var hint = new TextBlock
         {
-            Text = "L'ordre de la liste donne l'ordre des étoiles du menu pause. "
+            Text = "L'ordre de la liste donne l'ordre des étoiles du menu pause, toutes sections du niveau confondues. "
                    + "Un nom vide garde le nom automatique. Le nom suit son étoile quand on la déplace.",
             TextWrapping = TextWrapping.Wrap,
             FontSize = 11,
@@ -126,9 +115,10 @@ public sealed class StarConfigWindow : Window
             {
                 string custom = index < _names.Length ? (_names[index].Text ?? "").Trim() : "";
                 string label = PaletteWindow.LabelFor(source.Kind);
+                string prefix = _multi ? $"[{source.AreaName}] " : "";
                 return custom.Length > 0
-                    ? $"{index + 1}. {custom} ({label})"
-                    : $"{index + 1}. {label}";
+                    ? $"{index + 1}. {prefix}{custom} ({label})"
+                    : $"{index + 1}. {prefix}{label}";
             })
             .ToList();
         _list.SelectedIndex = Math.Min(selected, _sources.Count - 1);

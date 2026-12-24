@@ -41,11 +41,25 @@ public sealed record LevelObject(
 public readonly record struct WarpInfo(
     int X, int Y, int Z, int Target, string Model = "MODEL_NONE", bool Pipe = false,
     bool Vanilla = false, string TargetLevel = "0", int Yaw = 0, int Node = 0,
-    PlacedObject? Source = null);
+    PlacedObject? Source = null, int TargetArea = 1);
 
 /// <summary>A hub spawn point and the node a replaced course returns to.</summary>
 /// <param name="Yaw">Spawn yaw in SM64 angle units (0x10000 = 360 degrees).</param>
-public readonly record struct HubEntry(int Node, int X, int Y, int Z, int Yaw);
+/// <param name="Area">Engine area number of the hub section that holds the marker (1 = first).</param>
+public readonly record struct HubEntry(int Node, int X, int Y, int Z, int Yaw, int Area = 1);
+
+/// <summary>
+/// One area of a level script: its engine area number (1..15), spawn, warps,
+/// objects, hub-return node and the hub-entry markers this area holds.
+/// </summary>
+public sealed record AreaScriptData(
+    int AreaNumber,
+    (int X, int Y, int Z, int Yaw) Spawn,
+    IReadOnlyList<WarpInfo> Warps,
+    IReadOnlyList<LevelObject> Objects,
+    int HubEntryNode = 0x0A,
+    int ExitHubArea = 1,
+    IReadOnlyList<HubEntry>? HubEntries = null);
 
 /// <summary>How the level paints its background.</summary>
 public sealed record SkyboxBackground(string? EnumName = null, ushort? Color = null, string? PtrList = null);

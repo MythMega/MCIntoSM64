@@ -60,7 +60,8 @@ internal static class Program
         }
 
         Project project = Project.Load(args[0]);
-        ExportReport report = ModExporter.Export(project, args[1]);
+        ExportReport report = ModExporter.Export(
+            project, args[1], coinGround: CoinGroundSettings.FromFolders(Folders.Load()));
         Console.WriteLine($"mod: {report.ModDir} ({report.Files.Count} files)");
         foreach (string warning in report.Warnings)
         {

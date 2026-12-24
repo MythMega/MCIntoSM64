@@ -11,10 +11,15 @@ public sealed record StructureSnapshot(
 /// <summary>Zone state returned by an undo or a redo.</summary>
 public sealed record HistoryState(
     string Zone, List<PlacedObject> Objects, StructureSnapshot? Structure,
-    List<string>? StarNames = null, List<string>? StarOrder = null)
+    List<string>? StarNames = null, List<string>? StarOrder = null, int Area = 0)
 {
     public void Restore(Zone zone)
     {
+        if (Area >= 0 && Area < zone.Areas.Count)
+        {
+            zone.ActiveArea = Area;
+        }
+
         if (Structure is not null)
         {
             zone.RestoreStructure(Structure);
@@ -52,7 +57,7 @@ public sealed class ObjectHistory
     public const int MaxSteps = 60;
 
     private sealed record Snapshot(
-        string Zone, string Label, List<PlacedObject> Objects, StructureSnapshot? Structure,
+        string Zone, int Area, string Label, List<PlacedObject> Objects, StructureSnapshot? Structure,
         List<string>? StarNames = null, List<string>? StarOrder = null);
 
     private sealed class Stacks
@@ -101,16 +106,18 @@ public sealed class ObjectHistory
         }
 
         Stacks stack = Current();
-        List<PlacedObject> snapshot = zone.Objects.Select(obj => obj.Clone()).ToList();
+        ZoneArea section = zone.CurrentArea;
+        int areaIndex = zone.ActiveArea;
+        List<PlacedObject> snapshot = section.Objects.Select(obj => obj.Clone()).ToList();
         List<string> starNames = new(zone.StarNames);
         List<string> starOrder = new(zone.StarOrder);
-        StructureSnapshot? structure = includeStructure && zone.HasStructure
+        StructureSnapshot? structure = includeStructure && section.HasStructure
             ? zone.CaptureStructure()
             : null;
         if (stack.Undo.Count > 0)
         {
             Snapshot last = stack.Undo[^1];
-            if (last.Zone == zone.Name && Same(last.Objects, snapshot)
+            if (last.Zone == zone.Name && last.Area == areaIndex && Same(last.Objects, snapshot)
                 && SameStructure(last.Structure, structure)
                 && SameStrings(last.StarNames, starNames)
                 && SameStrings(last.StarOrder, starOrder))
@@ -119,7 +126,8 @@ public sealed class ObjectHistory
             }
         }
 
-        stack.Undo.Add(new Snapshot(zone.Name, label, snapshot, structure, starNames, starOrder));
+        stack.Undo.Add(new Snapshot(
+            zone.Name, areaIndex, label, snapshot, structure, starNames, starOrder));
         if (stack.Undo.Count > MaxSteps)
         {
             stack.Undo.RemoveRange(0, stack.Undo.Count - MaxSteps);
@@ -127,6 +135,31 @@ public sealed class ObjectHistory
 
         stack.Redo.Clear();
         Write();
+    }
+
+    /// <summary>
+    /// Drop the entries that a section list change made stale: every entry of
+    /// <paramref name="zoneName"/> and, when <paramref name="warpTargetZone"/> is
+    /// given, the entries of other levels that hold a warp pointing at that
+    /// zone (its area numbers changed when the section left or moved).
+    /// </summary>
+    public void DropForSectionChange(string zoneName, int warpTargetZone = -1)
+    {
+        if (_projectKey is null || !_stacks.TryGetValue(_projectKey, out Stacks? stack))
+        {
+            return;
+        }
+
+        static bool Affected(Snapshot entry, string zone, int warpZone) =>
+            entry.Zone == zone
+            || (warpZone >= 0 && entry.Objects.Any(obj =>
+                ProjectNames.IsWarp(obj.Kind) && obj.Target == warpZone));
+        int removed = stack.Undo.RemoveAll(entry => Affected(entry, zoneName, warpTargetZone))
+            + stack.Redo.RemoveAll(entry => Affected(entry, zoneName, warpTargetZone));
+        if (removed > 0)
+        {
+            Write();
+        }
     }
 
     public HistoryState? Undo(Project project) => Step(project, undo: true);
@@ -157,11 +190,17 @@ public sealed class ObjectHistory
             return null;
         }
 
+        if (entry.Area >= 0 && entry.Area < zone.Areas.Count)
+        {
+            zone.ActiveArea = entry.Area;
+        }
+
         StructureSnapshot? inverseStructure = entry.Structure is not null
             ? zone.CaptureStructure()
             : null;
         to.Add(new Snapshot(
-            zone.Name, entry.Label, zone.Objects.Select(obj => obj.Clone()).ToList(), inverseStructure,
+            zone.Name, zone.ActiveArea, entry.Label,
+            zone.Objects.Select(obj => obj.Clone()).ToList(), inverseStructure,
             new List<string>(zone.StarNames), new List<string>(zone.StarOrder)));
         Write();
         return new HistoryState(
@@ -169,7 +208,8 @@ public sealed class ObjectHistory
             entry.Objects.Select(obj => obj.Clone()).ToList(),
             entry.Structure,
             entry.StarNames is null ? null : new List<string>(entry.StarNames),
-            entry.StarOrder is null ? null : new List<string>(entry.StarOrder));
+            entry.StarOrder is null ? null : new List<string>(entry.StarOrder),
+            zone.ActiveArea);
     }
 
     private static bool SameStrings(IReadOnlyList<string>? left, IReadOnlyList<string>? right)
@@ -235,7 +275,7 @@ public sealed class ObjectHistory
         {
             PlacedObject a = left[i], b = right[i];
             if (a.Kind != b.Kind || a.X != b.X || a.Y != b.Y || a.Z != b.Z
-                || a.Facing != b.Facing || a.Target != b.Target
+                || a.Facing != b.Facing || a.Target != b.Target || a.TargetArea != b.TargetArea
                 || a.Pair != b.Pair || a.Side != b.Side
                 || a.AutoCoin != b.AutoCoin || a.FromMarker != b.FromMarker
                 || a.Channel != b.Channel || a.Particles != b.Particles
@@ -319,6 +359,7 @@ public sealed class ObjectHistory
 
             target.Add(new Snapshot(
                 entry["zone"]?.GetValue<string>() ?? "",
+                entry["area"]?.GetValue<int>() ?? 0,
                 entry["label"]?.GetValue<string>() ?? "",
                 objects,
                 ReadStructure(entry["structure"]),
@@ -390,6 +431,7 @@ public sealed class ObjectHistory
                 Side = entry["side"]?.GetValue<int>() ?? 0,
                 Facing = entry["facing"]?.GetValue<int>() ?? 0,
                 Target = entry["target"]?.GetValue<int>() ?? -1,
+                TargetArea = entry["target_area"]?.GetValue<int>() ?? 0,
                 Channel = entry["channel"]?.GetValue<string>() ?? "",
                 Particles = entry["particles"]?.GetValue<bool>() ?? false,
                 AutoCoin = entry["auto_coin"]?.GetValue<bool>() ?? false,
@@ -457,6 +499,11 @@ public sealed class ObjectHistory
                 if (ProjectNames.IsWarp(obj.Kind))
                 {
                     entry["target"] = obj.Target;
+                    if (obj.TargetArea != 0)
+                    {
+                        entry["target_area"] = obj.TargetArea;
+                    }
+
                     if (obj.Pair != 0)
                     {
                         entry["pair"] = obj.Pair;
@@ -506,6 +553,7 @@ public sealed class ObjectHistory
             var entryObject = new JsonObject
             {
                 ["zone"] = snapshot.Zone,
+                ["area"] = snapshot.Area,
                 ["label"] = snapshot.Label,
                 ["objects"] = objects,
             };

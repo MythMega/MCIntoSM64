@@ -1,6 +1,6 @@
 namespace MCintoSM64.Core.Blocks;
 
-/// <summary>Which per-zone colour multiplies a block's grey textures.</summary>
+/// <summary>Which section colour multiplies a block's grey textures.</summary>
 public enum BlockTintGroup
 {
     None,

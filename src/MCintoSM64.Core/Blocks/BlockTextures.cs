@@ -16,7 +16,7 @@ public static class BlockTextures
     /// <summary>Opaque grass block side (dirt + baked green fringe).</summary>
     public const string GrassSideTexture = "grass_block_side";
 
-    /// <summary>Grey fringe alpha-overlaid on the side, tinted per zone.</summary>
+    /// <summary>Grey fringe alpha-overlaid on the side, tinted per section.</summary>
     public const string GrassSideOverlayTexture = "grass_block_side_overlay";
 
     /// <summary>
@@ -151,11 +151,10 @@ public static class BlockTextures
     /// <summary>Average colour of a texture, alpha &gt; 8 only (4x4 tent downsample).</summary>
     public static (byte R, byte G, byte B) AverageColor(TextureImage image) => Bitmap.Average(image);
 
-    /// <summary>Texture name -> final RGBA image, with the zone's tints baked in.</summary>
+    /// <summary>Texture name -> final RGBA image, with the section's tints baked in.</summary>
     public static Dictionary<string, TextureImage> FinalImages(
         TextureSet assets, IEnumerable<string> names, BlockTints? tints = null)
     {
-        var tinted = TintedTextures(tints);
         var result = new Dictionary<string, TextureImage>(StringComparer.Ordinal);
         foreach (string name in names.Distinct(StringComparer.Ordinal))
         {
@@ -165,18 +164,17 @@ public static class BlockTextures
                 continue;
             }
 
+            (byte R, byte G, byte B)? applied = AppliedTint(name, tints);
             if (name == GrassSideTexture)
             {
                 TextureImage? overlay = assets.Get(GrassSideOverlayTexture);
-                result[name] = overlay is null
+                result[name] = overlay is null || applied is not { } sideTint
                     ? source
-                    : CompositeGrassSide(source, overlay, GrassBlockTint(tints));
+                    : CompositeGrassSide(source, overlay, sideTint);
                 continue;
             }
 
-            result[name] = tinted.TryGetValue(name, out (byte R, byte G, byte B) tint)
-                ? TintImage(source, tint)
-                : source;
+            result[name] = applied is { } tint ? TintImage(source, tint) : source;
         }
 
         return result;
@@ -190,6 +188,26 @@ public static class BlockTextures
     {
         BlockTint tint = (tints ?? BlockTints.Default).GrassBlock;
         return (tint.R, tint.G, tint.B);
+    }
+
+    /// <summary>
+    /// The RGB colour multiplied onto one texture by these tints, or null when
+    /// the texture is not tinted. <paramref name="tinted"/> may pass a
+    /// prebuilt <see cref="TintedTextures"/> table for these tints.
+    /// </summary>
+    public static (byte R, byte G, byte B)? AppliedTint(
+        string name,
+        BlockTints? tints = null,
+        IReadOnlyDictionary<string, (byte R, byte G, byte B)>? tinted = null)
+    {
+        BlockTints colours = tints ?? BlockTints.Default;
+        if (name == GrassSideTexture)
+        {
+            return GrassBlockTint(colours);
+        }
+
+        IReadOnlyDictionary<string, (byte R, byte G, byte B)> table = tinted ?? TintedTextures(colours);
+        return table.TryGetValue(name, out (byte R, byte G, byte B) tint) ? tint : null;
     }
 
     /// <summary>
@@ -252,10 +270,10 @@ public static class BlockTextures
     }
 
     /// <summary>
-    /// The tint table for a zone: grey leaves use the leaves colour, grey
-    /// grass plants the grass colour, grass_block its own colour; greyscale
-    /// water PNGs keep their default blue. A null setting gives the historical
-    /// baked colours (<see cref="BlockTints.Default"/>).
+    /// The tint table for a section: grey leaves use the leaves colour, grey
+    /// grass plants the grass colour, grass_block its own colour and water
+    /// textures the water colour. A null setting gives the historical baked
+    /// colours (<see cref="BlockTints.Default"/>).
     /// </summary>
     public static IReadOnlyDictionary<string, (byte R, byte G, byte B)> TintedTextures(BlockTints? tints = null)
     {
@@ -291,8 +309,11 @@ public static class BlockTextures
         tinted.TryAdd("fern", grassTint);
         tinted.TryAdd("large_fern_top", grassTint);
         tinted.TryAdd("large_fern_bottom", grassTint);
-        tinted.TryAdd("water_still", (80, 150, 255));
-        tinted.TryAdd("water_flow", (80, 150, 255));
+        // water uses its own colour; TintImage and ApplyTint multiply only
+        // R, G and B, so the alpha of water_still and water_flow is kept
+        (byte R, byte G, byte B) waterTint = (colours.Water.R, colours.Water.G, colours.Water.B);
+        tinted["water_still"] = waterTint;
+        tinted["water_flow"] = waterTint;
         return tinted;
     }
 

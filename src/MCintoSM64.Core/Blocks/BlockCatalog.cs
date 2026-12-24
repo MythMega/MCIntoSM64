@@ -20,6 +20,7 @@ public static class BlockCatalog
 
     public static readonly (byte R, byte G, byte B) GrassTint = (0x91, 0xBD, 0x59);
     public static readonly (byte R, byte G, byte B) LeavesTint = (0x59, 0xAE, 0x30);
+    public static readonly (byte R, byte G, byte B) WaterTint = (0x50, 0x96, 0xFF);
 
     /// <summary>Height of a dirt_path block in block units (15/16).</summary>
     public const double PathHeight = 15.0 / 16.0;

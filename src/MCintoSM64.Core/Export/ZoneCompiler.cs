@@ -47,7 +47,7 @@ public static class ZoneCompiler
 
     /// <summary>Voxels with their per-block collision surface.</summary>
     public static Dictionary<(int X, int Y, int Z), Cell> BuildCells(
-        Zone zone, string surface = "SURFACE_DEFAULT")
+        IZoneData zone, string surface = "SURFACE_DEFAULT")
     {
         Structure? structure = zone.Structure;
         if (structure is null)
@@ -803,7 +803,7 @@ public static class ZoneCompiler
 
     /// <summary>Faces of one zone, in zone-local mesh units (the preview uses this).</summary>
     public static (List<Face> Faces, MeshStats Stats) CompileZone(
-        Zone zone, Project project, bool preview = false)
+        IZoneData zone, Project project, bool preview = false)
     {
         Dictionary<(int X, int Y, int Z), Cell> cells = BuildCells(zone, project.Surface);
         List<Face> faces = ZoneFaces(cells, project, splitLayers: preview);
@@ -812,7 +812,7 @@ public static class ZoneCompiler
     }
 
     /// <summary>Chunks of a zone: split so each mesh fits the s16 vertex budget.</summary>
-    public static List<Chunk> ZoneChunks(Zone zone, Project project, double s16Limit = S16Limit)
+    public static List<Chunk> ZoneChunks(IZoneData zone, Project project, double s16Limit = S16Limit)
     {
         double scale = project.Scale;
         Dictionary<(int X, int Y, int Z), Cell> cells = BuildCells(zone, project.Surface);
@@ -855,7 +855,7 @@ public static class ZoneCompiler
     }
 
     /// <summary>Chunks of a level: translation nodes carry them, so no s16 limit here.</summary>
-    public static List<Chunk> LevelChunks(Zone zone, Project project)
+    public static List<Chunk> LevelChunks(IZoneData zone, Project project)
     {
         Dictionary<(int X, int Y, int Z), Cell> cells = BuildCells(zone, project.Surface);
         List<Face> faces = ZoneFaces(cells, project, mergeSpan: ChunkBlocks * Lattice);

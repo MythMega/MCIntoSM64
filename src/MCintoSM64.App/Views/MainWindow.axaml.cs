@@ -103,6 +103,11 @@ public partial class MainWindow : Window
     private string _zoneComboKey = "";
     private string _startZoneComboKey = "";
     private string _teleportTargetKey = "";
+    private List<(int Zone, int Area)> _teleportTargets = new() { (-1, 0) };
+    private string _areaTreeKey = "";
+    private readonly List<(TreeViewItem Item, int Zone, int Area)> _areaTreeItems = new();
+    private string _sectionComboKey = "";
+    private string _parentZoneComboKey = "";
     private string _colourKey = "";
     private bool _uiReady;
     private int _starNameSlot = -1;
@@ -280,17 +285,70 @@ public partial class MainWindow : Window
             }
 
             StartZoneCombo.SelectedIndex = project.StartZoneIndex();
-            ZoneKindCombo.SelectedIndex = project.CurrentZone.IsHub ? 0
-                : project.CurrentZone.IsBonus ? 2
+            Zone currentZone = project.CurrentZone;
+            ZoneKindCombo.SelectedIndex = currentZone.IsHub ? 0
+                : currentZone.IsBonus ? 2
                 : 1;
-            List<string> targetLabels = new[] { "aucune" }
-                .Concat(project.Zones.Select((zone, index) => $"{index + 1}. {zone.Name}"))
+            List<string> sectionLabels = currentZone.Areas
+                .Select((area, index) => $"{index + 1}. {area.Name}{(area.HasStructure ? "" : " (vide)")}")
                 .ToList();
+            string sectionKey = string.Join("\n", sectionLabels);
+            if (sectionKey != _sectionComboKey)
+            {
+                _sectionComboKey = sectionKey;
+                EntryAreaCombo.ItemsSource = sectionLabels;
+                AreaCombo.ItemsSource = sectionLabels;
+            }
+
+            EntryAreaCombo.SelectedIndex = Math.Clamp(currentZone.EntryArea, 0, currentZone.Areas.Count - 1);
+            AreaCombo.SelectedIndex = Math.Clamp(currentZone.ActiveArea, 0, currentZone.Areas.Count - 1);
+            if (zoneKey != _parentZoneComboKey)
+            {
+                _parentZoneComboKey = zoneKey;
+                ParentZoneCombo.ItemsSource = zoneLabels;
+            }
+
+            ParentZoneCombo.SelectedIndex = project.ActiveZone;
+            var teleportTargets = new List<(int Zone, int Area)> { (-1, 0) };
+            var targetLabels = new List<string> { "aucune" };
+            for (int zi = 0; zi < project.Zones.Count; zi++)
+            {
+                Zone targetZone = project.Zones[zi];
+                for (int ai = 0; ai < targetZone.Areas.Count; ai++)
+                {
+                    teleportTargets.Add((zi, ai));
+                    string label = $"{zi + 1}. {targetZone.Name}";
+                    if (targetZone.Areas.Count > 1)
+                    {
+                        label += $" › {targetZone.Areas[ai].Name}";
+                    }
+
+                    targetLabels.Add(label);
+                }
+            }
+
+            _teleportTargets = teleportTargets;
             string targetKey = string.Join("\n", targetLabels);
             if (targetKey != _teleportTargetKey)
             {
                 _teleportTargetKey = targetKey;
                 TeleportTargetCombo.ItemsSource = targetLabels;
+            }
+
+            List<string> treeLabels = project.Zones
+                .Select((zone, zoneIndex) =>
+                    $"{zoneIndex}|{zone.Name}|{zone.Kind}|{zone.EntryArea}|" +
+                    string.Join(",", zone.Areas.Select(area => $"{area.Name}:{area.HasStructure}")))
+                .ToList();
+            string areaKey = string.Join("\n", treeLabels);
+            if (areaKey != _areaTreeKey)
+            {
+                _areaTreeKey = areaKey;
+                RebuildAreaTree(project);
+            }
+            else
+            {
+                SyncAreaTreeSelection(project);
             }
 
             string colourKey = _session.AssetsDir + "|" + project.CurrentZone.Tints.Key;
@@ -312,8 +370,14 @@ public partial class MainWindow : Window
             TopView.ColourForBlock = name => _session.ColourForBlock(name);
 
             Zone active = project.CurrentZone;
-            string sceneKey = string.Join("|", project.ActiveZone, active.Name, active.StructureToken,
-                project.Zones.Count);
+            SectionHeaderText.Text = $"Section {active.ActiveArea + 1} / {active.Areas.Count} : " +
+                $"{active.Name} / {active.CurrentArea.Name}";
+            AreaInfoText.Text = active.Areas.Count > 1
+                ? $"Section active : {active.CurrentArea.Name} (aire {active.ActiveArea + 1} / {active.Areas.Count}) — " +
+                  $"entrée : {active.Areas[Math.Clamp(active.EntryArea, 0, active.Areas.Count - 1)].Name}"
+                : $"Aire 1 — entrée : {active.CurrentArea.Name}";
+            string sceneKey = string.Join("|", project.ActiveZone, active.Name, active.ActiveArea,
+                active.StructureToken, project.Zones.Count);
             if (sceneKey != _topSceneKey)
             {
                 // a new zone or structure: refit the map, otherwise keep the
@@ -365,6 +429,7 @@ public partial class MainWindow : Window
         LeavesTintPicker.Color = ToAvaloniaColor(zone.Tints.Leaves);
         GrassTintPicker.Color = ToAvaloniaColor(zone.Tints.Grass);
         GrassBlockTintPicker.Color = ToAvaloniaColor(zone.Tints.GrassBlock);
+        WaterTintPicker.Color = ToAvaloniaColor(zone.Tints.Water);
     }
 
     private static Color ToAvaloniaColor(BlockTint tint) => Color.FromRgb(tint.R, tint.G, tint.B);
@@ -386,6 +451,7 @@ public partial class MainWindow : Window
             "leaves" => current with { Leaves = tint },
             "grass" => current with { Grass = tint },
             "grass_block" => current with { GrassBlock = tint },
+            "water" => current with { Water = tint },
             _ => current,
         };
         if (next == current)
@@ -395,8 +461,33 @@ public partial class MainWindow : Window
 
         zone.Tints = next;
         Log.Info($"zone {zone.Name}: tints leaves={next.Leaves.Hex} grass={next.Grass.Hex} " +
-            $"grass_block={next.GrassBlock.Hex}");
+            $"grass_block={next.GrassBlock.Hex} water={next.Water.Hex}");
         _session.NotifyChanged();
+        RefreshPreviewIfAuto();
+    }
+
+    private async void OnTintPresets(object? sender, RoutedEventArgs e)
+    {
+        Zone zone = _session.Project.CurrentZone;
+        BlockTintPreset? preset = await TintPresetWindow.PickAsync(this, zone.Tints);
+        if (preset is null)
+        {
+            return;
+        }
+
+        if (preset.Tints == zone.Tints)
+        {
+            ShowStatus($"preset « {preset.Name} » déjà appliqué");
+            return;
+        }
+
+        // a preset changes only the four colours of the section
+        zone.Tints = preset.Tints;
+        Log.Info($"zone {zone.Name}: preset {preset.Name} tints leaves={preset.Tints.Leaves.Hex} " +
+            $"grass={preset.Tints.Grass.Hex} grass_block={preset.Tints.GrassBlock.Hex} " +
+            $"water={preset.Tints.Water.Hex}");
+        _session.NotifyChanged();
+        ShowStatus("preset de couleurs : " + preset.Name);
         RefreshPreviewIfAuto();
     }
 
@@ -695,8 +786,19 @@ public partial class MainWindow : Window
         {
             try
             {
-                bool newZone = _session.Project.CurrentZone.HasStructure || paths.Count > 1;
-                _session.ImportStructure(path, newZone);
+                ImportChoice choice = ImportChoice.ReplaceArea;
+                Zone current = _session.Project.CurrentZone;
+                if (current.HasStructure)
+                {
+                    choice = await ImportChoiceWindow.AskAsync(this, current.Name);
+                    if (choice == ImportChoice.Cancel)
+                    {
+                        ShowStatus("import abandonné");
+                        continue;
+                    }
+                }
+
+                _session.ImportStructure(path, choice);
             }
             catch (Exception exception)
             {
@@ -705,7 +807,6 @@ public partial class MainWindow : Window
         }
 
         RenderPreview();
-        await Task.CompletedTask;
     }
 
     private async void OnOpenProject(object? sender, RoutedEventArgs e)
@@ -854,7 +955,7 @@ public partial class MainWindow : Window
         await ShowMessage(
             "MCintoSM64",
             "Éditeur de mods SM64CoopDX depuis une structure Minecraft.\n\n"
-            + "Port C#/Avalonia de POCPython-GPU. Projets .sm64proj v7 pris en charge, "
+            + "Port C#/Avalonia de POCPython-GPU. Projets .sm64proj v7 et v8 pris en charge, "
             + "dossiers partagés dans %APPDATA%/JMD/SM64xMinecraft.\n\n"
             + "Rendu : OpenGL, Vulkan ou logiciel, au choix.");
     }
@@ -958,6 +1059,238 @@ public partial class MainWindow : Window
     {
         _session.RemoveZone();
         RenderPreview();
+    }
+
+    private void RebuildAreaTree(Project project)
+    {
+        _areaTreeItems.Clear();
+        var roots = new List<TreeViewItem>();
+        bool previous = _updating;
+        _updating = true;
+        try
+        {
+            for (int zi = 0; zi < project.Zones.Count; zi++)
+            {
+                Zone zone = project.Zones[zi];
+                var children = new List<TreeViewItem>();
+                for (int ai = 0; ai < zone.Areas.Count; ai++)
+                {
+                    ZoneArea area = zone.Areas[ai];
+                    string suffix = (area.HasStructure ? "" : " (vide)") +
+                        (ai == zone.EntryArea ? " ★ entrée" : "");
+                    var child = new TreeViewItem
+                    {
+                        Header = $"{ai + 1}. {area.Name}{suffix}",
+                        Tag = (zi, ai),
+                    };
+                    children.Add(child);
+                    _areaTreeItems.Add((child, zi, ai));
+                }
+
+                var root = new TreeViewItem
+                {
+                    Header = $"{zi + 1}. {zone.Name} ({ZoneKindLabel(zone)}) — {zone.Areas.Count} section(s)",
+                    Tag = (zi, -1),
+                    ItemsSource = children,
+                    IsExpanded = true,
+                };
+                roots.Add(root);
+                _areaTreeItems.Add((root, zi, -1));
+            }
+
+            AreaTree.ItemsSource = roots;
+        }
+        finally
+        {
+            _updating = previous;
+        }
+
+        SyncAreaTreeSelection(project);
+    }
+
+    private void SyncAreaTreeSelection(Project project)
+    {
+        Zone active = project.CurrentZone;
+        bool previous = _updating;
+        _updating = true;
+        try
+        {
+            foreach ((TreeViewItem item, int zi, int ai) in _areaTreeItems)
+            {
+                bool selected = zi == project.ActiveZone && ai == active.ActiveArea;
+                item.IsSelected = selected;
+            }
+        }
+        finally
+        {
+            _updating = previous;
+        }
+    }
+
+    private void OnAreaTreeSelected(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_updating || AreaTree.SelectedItem is not TreeViewItem item
+            || item.Tag is not ValueTuple<int, int> tag)
+        {
+            return;
+        }
+
+        (int zoneIndex, int areaIndex) = tag;
+        if (zoneIndex < 0 || zoneIndex >= _session.Project.Zones.Count)
+        {
+            return;
+        }
+
+        Zone zone = _session.Project.Zones[zoneIndex];
+        int targetArea = areaIndex < 0 ? Math.Clamp(zone.ActiveArea, 0, zone.Areas.Count - 1) : areaIndex;
+        _session.SelectArea(zoneIndex, targetArea);
+        RenderPreview();
+    }
+
+    private void OnAddArea(object? sender, RoutedEventArgs e)
+    {
+        Zone zone = _session.Project.CurrentZone;
+        if (zone.Areas.Count >= Zone.MaxAreas)
+        {
+            ShowStatus($"ce niveau a déjà {Zone.MaxAreas} sections (maximum SM64)");
+            return;
+        }
+
+        _session.AddArea();
+        RefreshPreviewIfAuto();
+    }
+
+    private async void OnRenameArea(object? sender, RoutedEventArgs e)
+    {
+        Zone zone = _session.Project.CurrentZone;
+        ZoneArea area = zone.CurrentArea;
+        string? name = await Prompt("Nom de la section", area.Name);
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return;
+        }
+
+        area.Name = ProjectNames.UniqueZoneName(
+            name, zone.Areas.Where(a => a != area).Select(a => a.Name).ToHashSet());
+        _session.NotifyChanged();
+    }
+
+    private void OnRemoveArea(object? sender, RoutedEventArgs e)
+    {
+        if (!_session.RemoveArea())
+        {
+            ShowStatus("un niveau doit garder au moins une section");
+            return;
+        }
+
+        RefreshPreviewIfAuto();
+    }
+
+    private void OnMoveAreaUp(object? sender, RoutedEventArgs e)
+    {
+        if (_session.MoveArea(-1))
+        {
+            RefreshPreviewIfAuto();
+        }
+    }
+
+    private void OnMoveAreaDown(object? sender, RoutedEventArgs e)
+    {
+        if (_session.MoveArea(1))
+        {
+            RefreshPreviewIfAuto();
+        }
+    }
+
+    private void OnEntryAreaChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_updating || EntryAreaCombo.SelectedIndex < 0)
+        {
+            return;
+        }
+
+        Zone zone = _session.Project.CurrentZone;
+        int index = EntryAreaCombo.SelectedIndex;
+        if (index >= zone.Areas.Count || zone.EntryArea == index)
+        {
+            return;
+        }
+
+        _session.SetEntryArea(index);
+        ShowStatus($"section d'arrivée : {zone.Areas[index].Name}");
+    }
+
+    private void OnActiveAreaChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_updating || AreaCombo.SelectedIndex < 0)
+        {
+            return;
+        }
+
+        Zone zone = _session.Project.CurrentZone;
+        int index = AreaCombo.SelectedIndex;
+        if (index >= zone.Areas.Count || zone.ActiveArea == index)
+        {
+            return;
+        }
+
+        _session.SelectArea(_session.Project.ActiveZone, index);
+        RenderPreview();
+    }
+
+    private void OnParentZoneChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_updating || ParentZoneCombo.SelectedIndex < 0)
+        {
+            return;
+        }
+
+        int target = ParentZoneCombo.SelectedIndex;
+        if (target == _session.Project.ActiveZone)
+        {
+            return;
+        }
+
+        if (_session.ChangeAreaParent(target))
+        {
+            RefreshPreviewIfAuto();
+            return;
+        }
+
+        ShowStatus(_session.Status);
+        RefreshUi();
+    }
+
+    /// <summary>Switch to the Objets tab with the section selected in the tree.</summary>
+    private void OnEditSelectedArea(object? sender, RoutedEventArgs e)
+    {
+        Project project = _session.Project;
+        int zoneIndex = project.ActiveZone;
+        int areaIndex = project.CurrentZone.ActiveArea;
+        if (AreaTree.SelectedItem is TreeViewItem item
+            && item.Tag is ValueTuple<int, int> tag
+            && tag.Item1 >= 0 && tag.Item1 < project.Zones.Count)
+        {
+            zoneIndex = tag.Item1;
+            Zone tagged = project.Zones[zoneIndex];
+            areaIndex = tag.Item2 >= 0 && tag.Item2 < tagged.Areas.Count
+                ? tag.Item2
+                : Math.Clamp(tagged.ActiveArea, 0, tagged.Areas.Count - 1);
+        }
+
+        _session.SelectArea(zoneIndex, areaIndex);
+        Zone zone = project.Zones[zoneIndex];
+        MainTabs.SelectedItem = ObjectsTab;
+        ShowStatus($"édition de {zone.Name}/{zone.CurrentArea.Name} dans l'onglet Objets");
+        RenderPreview();
+    }
+
+    private async void OnCheckExport(object? sender, RoutedEventArgs e)
+    {
+        IReadOnlyList<string> issues = ModExporter.Preflight(_session.Project);
+        await ShowMessage("Contrôles avant export", issues.Count == 0
+            ? "Aucun problème détecté."
+            : string.Join("\n", issues));
     }
 
     private static string ZoneKindLabel(Zone zone) =>
@@ -1827,10 +2160,20 @@ public partial class MainWindow : Window
         bool isTeleporter = _session.SelectedObject >= 0
                             && _session.SelectedObject < zone.Objects.Count
                             && ProjectNames.IsWarp(zone.Objects[_session.SelectedObject].Kind);
-        int index = isTeleporter ? zone.Objects[_session.SelectedObject].Target + 1 : 0;
-        if (index < 0 || index >= _session.Project.Zones.Count + 1)
+        int index = 0;
+        if (isTeleporter)
         {
-            index = 0;
+            PlacedObject obj = zone.Objects[_session.SelectedObject];
+            index = _teleportTargets.FindIndex(t => t.Zone == obj.Target && t.Area == obj.TargetArea);
+            if (index < 0)
+            {
+                index = _teleportTargets.FindIndex(t => t.Zone == obj.Target);
+            }
+
+            if (index < 0)
+            {
+                index = 0;
+            }
         }
 
         TeleportTargetCombo.IsEnabled = isTeleporter;
@@ -1865,14 +2208,21 @@ public partial class MainWindow : Window
             return;
         }
 
-        int target = TeleportTargetCombo.SelectedIndex - 1;
-        if (target == obj.Target)
+        int index = TeleportTargetCombo.SelectedIndex;
+        if (index < 0 || index >= _teleportTargets.Count)
+        {
+            return;
+        }
+
+        (int target, int targetArea) = _teleportTargets[index];
+        if (target == obj.Target && targetArea == obj.TargetArea)
         {
             return;
         }
 
         _session.PushHistory("teleport target");
         obj.Target = target;
+        obj.TargetArea = targetArea;
         _session.NotifyChanged();
         RefreshPreviewIfAuto();
     }

@@ -266,6 +266,9 @@ internal static class SelfTest
         Check(report, "coin grounding choices survive a reload", "True/False/True",
             $"{coinFoldersReload.GroundBlueCoins}/{coinFoldersReload.GroundRedCoins}/{coinFoldersReload.GroundYellowCoins}");
         Check(report, "coin grounding keeps the fps limit", 30, coinFoldersReload.FpsLimit);
+        CoinGroundSettings folderGround = CoinGroundSettings.FromFolders(coinFoldersReload);
+        Check(report, "the export coin settings come from the saved folders", "True/False/True",
+            $"{folderGround.Blue}/{folderGround.Red}/{folderGround.Yellow}");
         // a remembered folder (e.g. the structure import folder) survives a
         // reload, and a folder that no longer exists is ignored
         string folderProbe = Path.Combine(Path.GetTempPath(), "mcintosm64-folders-dir-" + Guid.NewGuid().ToString("N"));
@@ -941,7 +944,9 @@ internal static class SelfTest
         Check(report, "a coin inside water is not moved", "2.2",
             FormattableString.Invariant($"{coinGrounder.GroundY("coin", 1.5, 2.2, 0.5):0.####}"));
         Check(report, "coin grounding off creates no grounder", true,
-            CoinGrounder.Create(coinGroundZone, "SURFACE_DEFAULT", default) is null);
+            CoinGrounder.Create(coinGroundZone, "SURFACE_DEFAULT", default) is null
+            && CoinGrounder.Create(coinGroundZone,
+                ZoneCompiler.BuildCells(coinGroundZone, "SURFACE_DEFAULT"), default) is null);
         CoinGroundSettings blueOnly = new(true, false, false);
         Check(report, "coin grounding applies to the chosen coin kinds only", "True/False/False",
             $"{blueOnly.Applies("bluecoin_true")}/{blueOnly.Applies("redcoin")}/{blueOnly.Applies("coin")}");
@@ -1143,6 +1148,23 @@ internal static class SelfTest
         {
             try { Directory.Delete(waterCoinOut, true); } catch (IOException) { }
         }
+
+        // coin lines and circles placed in water keep their height: not moved
+        var innerWaterLine = new PlacedObject
+        {
+            Kind = "coinline", X = 3.5, Y = 2.0, Z = 3.5, Facing = 90,
+        };
+        var innerWaterCircle = new PlacedObject { Kind = "coincircle", X = 3.5, Y = 2.0, Z = 3.5 };
+        var innerWaterZone = new Zone { Name = "watercoinsin" };
+        innerWaterZone.AttachStructure(waterCoinsZone.Structure!, Array.Empty<byte>(), "watercoins.schem");
+        innerWaterZone.Objects.Add(innerWaterLine);
+        innerWaterZone.Objects.Add(innerWaterCircle);
+        CoinGrounder innerWaterGrounder = CoinGrounder.Create(innerWaterZone, "SURFACE_DEFAULT", allCoins)!;
+        List<LevelObject> innerWaterContent = LevelObjects.ZoneContentObjects(
+            innerWaterZone, 150, new Vec3d(0, 0, 0), new Dictionary<int, int>(),
+            new List<string>(), innerWaterGrounder);
+        Check(report, "coin lines and circles placed in water keep all 13 coins at their height", "13/375",
+            $"{innerWaterContent.Count}/{string.Join("/", innerWaterContent.Select(o => o.Y).Distinct())}");
         if (Directory.Exists(slopePack))
         {
             string stairsSlopeOut = Path.Combine(
@@ -1160,6 +1182,18 @@ internal static class SelfTest
                     Directory.Exists(levelDir)
                         ? Directory.GetFiles(levelDir, "tex_*.rgba16.png").Length
                         : 0);
+                Check(report, "a stairslope exports its collision on the non-slippery surface", true,
+                    collisionText.Contains("COL_TRI_INIT(SURFACE_NOT_SLIPPERY, 8)"));
+                stairsSlopeProject.CurrentZone.Mapping["stone_brick_stairs"] = new Mapping
+                {
+                    Target = "grass_block", Shape = "stairslope", Surface = "SURFACE_SLIPPERY",
+                };
+                ExportReport explicitExport = ModExporter.Export(
+                    stairsSlopeProject, Path.Combine(stairsSlopeOut, "explicit"));
+                string explicitCollision = File.ReadAllText(Path.Combine(
+                    explicitExport.ModDir, "levels", "castle_grounds", "areas", "1", "collision.inc.c"));
+                Check(report, "a hand-picked stairslope surface is kept in the exported collision", true,
+                    explicitCollision.Contains("COL_TRI_INIT(SURFACE_SLIPPERY, 8)"));
             }
             finally
             {
@@ -1936,15 +1970,27 @@ internal static class SelfTest
         var wfPlanZone = new Zone { Name = "wf" };
         var cPlan = new[]
         {
-            new LevelPlanEntry(0, hubPlanZone, new List<Chunk>(), new Vec3d(0, 0, 0), 100,
-                0, new Dictionary<int, int>(), Array.Empty<string>(), 0, 0, 0, 0, 0,
-                "castle_grounds", "LEVEL_CASTLE_GROUNDS"),
-            new LevelPlanEntry(1, bobPlanZone, new List<Chunk>(), new Vec3d(0, 0, 0), 100,
-                1, new Dictionary<int, int>(), Array.Empty<string>(), 0, 0, 0, 0, 0,
-                "bob", "LEVEL_BOB"),
-            new LevelPlanEntry(2, wfPlanZone, new List<Chunk>(), new Vec3d(0, 0, 0), 100,
-                2, new Dictionary<int, int>(), Array.Empty<string>(), 0, 0, 0, 0, 0,
-                "wf", "LEVEL_WF"),
+            new LevelPlanEntry(0, hubPlanZone,
+                new List<AreaPlanEntry>
+                {
+                    new(0, hubPlanZone.CurrentArea, new List<Chunk>(), new Vec3d(0, 0, 0), 100,
+                        new Dictionary<int, int>(), 0, 0, 0, 0, 0),
+                },
+                100, 0, Array.Empty<string>(), "castle_grounds", "LEVEL_CASTLE_GROUNDS"),
+            new LevelPlanEntry(1, bobPlanZone,
+                new List<AreaPlanEntry>
+                {
+                    new(0, bobPlanZone.CurrentArea, new List<Chunk>(), new Vec3d(0, 0, 0), 100,
+                        new Dictionary<int, int>(), 0, 0, 0, 0, 0),
+                },
+                100, 1, Array.Empty<string>(), "bob", "LEVEL_BOB"),
+            new LevelPlanEntry(2, wfPlanZone,
+                new List<AreaPlanEntry>
+                {
+                    new(0, wfPlanZone.CurrentArea, new List<Chunk>(), new Vec3d(0, 0, 0), 100,
+                        new Dictionary<int, int>(), 0, 0, 0, 0, 0),
+                },
+                100, 2, Array.Empty<string>(), "wf", "LEVEL_WF"),
         };
         var cHubWarps = new List<WarpInfo>
         {
@@ -2010,9 +2056,13 @@ internal static class SelfTest
             Array.Empty<byte>(), "hole.schem");
         var holePlan = new[]
         {
-            new LevelPlanEntry(0, holeHub, new List<Chunk>(), new Vec3d(0, 0, 0), 100,
-                0, new Dictionary<int, int>(), Array.Empty<string>(), 0, 0, 0, 0, 0,
-                "castle_grounds", "LEVEL_CASTLE_GROUNDS"),
+            new LevelPlanEntry(0, holeHub,
+                new List<AreaPlanEntry>
+                {
+                    new(0, holeHub.CurrentArea, new List<Chunk>(), new Vec3d(0, 0, 0), 100,
+                        new Dictionary<int, int>(), 0, 0, 0, 0, 0),
+                },
+                100, 0, Array.Empty<string>(), "castle_grounds", "LEVEL_CASTLE_GROUNDS"),
             cPlan[1],
         };
         string? holeError = null;
@@ -2382,13 +2432,15 @@ internal static class SelfTest
         Check(report, "large fern bottom is tinted like short grass", BlockCatalog.LeavesTint,
             plantTints.GetValueOrDefault("large_fern_bottom"));
 
-        // ---- per-zone tints for grey leaves, grass and grass_block ----
+        // ---- per-zone tints for grey leaves, grass, grass_block and water ----
         string Rgb((byte R, byte G, byte B) colour) => $"{colour.R},{colour.G},{colour.B}";
         Check(report, "default tints keep the historical colours",
-            "#59AE30|#59AE30|#91BD59",
-            $"{BlockTints.Default.Leaves.Hex}|{BlockTints.Default.Grass.Hex}|{BlockTints.Default.GrassBlock.Hex}");
+            "#59AE30|#59AE30|#91BD59|#5096FF",
+            $"{BlockTints.Default.Leaves.Hex}|{BlockTints.Default.Grass.Hex}|"
+            + $"{BlockTints.Default.GrassBlock.Hex}|{BlockTints.Default.Water.Hex}");
         var customTints = new BlockTints(
-            new BlockTint(10, 20, 30), new BlockTint(40, 50, 60), new BlockTint(70, 80, 90));
+            new BlockTint(10, 20, 30), new BlockTint(40, 50, 60), new BlockTint(70, 80, 90),
+            new BlockTint(11, 22, 33));
         IReadOnlyDictionary<string, (byte R, byte G, byte B)> customTintTable =
             BlockTextures.TintedTextures(customTints);
         Check(report, "custom leaves tint reaches every grey leaf texture",
@@ -2410,19 +2462,23 @@ internal static class SelfTest
             "70,80,90|False",
             $"{Rgb(customTintTable.GetValueOrDefault("grass_block_top"))}|"
             + $"{customTintTable.ContainsKey("grass_block_side")}");
-        Check(report, "custom tints leave coloured leaves and water alone",
-            "False|False|80,150,255",
+        Check(report, "custom tints leave coloured leaves alone",
+            "False|False",
             $"{customTintTable.ContainsKey("cherry_leaves")}|"
-            + $"{customTintTable.ContainsKey("azalea_leaves")}|"
-            + $"{Rgb(customTintTable.GetValueOrDefault("water_still"))}");
+            + $"{customTintTable.ContainsKey("azalea_leaves")}");
+        Check(report, "custom water tint reaches water_still and water_flow",
+            "11,22,33|11,22,33",
+            $"{Rgb(customTintTable.GetValueOrDefault("water_still"))}|"
+            + $"{Rgb(customTintTable.GetValueOrDefault("water_flow"))}");
         Check(report, "tint hex parses with or without a hash",
             "#91BD59|False",
             $"{(BlockTint.TryParseHex("#91bd59", out BlockTint parsedTint) ? parsedTint.Hex : "bad")}|"
             + $"{BlockTint.TryParseHex("nope", out _)}");
-        BlockTints parsedTints = BlockTints.Parse("#010203", "bad", null);
+        BlockTints parsedTints = BlockTints.Parse("#010203", "bad", null, "#AABBCC");
         Check(report, "bad tint values fall back to the defaults",
-            "#010203|#59AE30|#91BD59",
-            $"{parsedTints.Leaves.Hex}|{parsedTints.Grass.Hex}|{parsedTints.GrassBlock.Hex}");
+            "#010203|#59AE30|#91BD59|#AABBCC",
+            $"{parsedTints.Leaves.Hex}|{parsedTints.Grass.Hex}|{parsedTints.GrassBlock.Hex}|"
+            + $"{parsedTints.Water.Hex}");
         var graySet = new TextureSet();
         var grayPixel = new byte[] { 128, 128, 128, 255 };
         graySet.Images["oak_leaves"] = new TextureImage(1, 1, grayPixel);
@@ -2444,6 +2500,13 @@ internal static class SelfTest
             "20,25,30|20,25,30|20,25,30",
             $"{Pixel(fernPreview["fern"])}|{Pixel(fernPreview["large_fern_top"])}|"
             + $"{Pixel(fernPreview["large_fern_bottom"])}");
+        var waterSet = new TextureSet();
+        waterSet.Images["water_still"] = new TextureImage(1, 1, new byte[] { 200, 200, 200, 96 });
+        TextureImage waterPreview = BlockTextures.FinalImages(
+            waterSet, new[] { "water_still" }, customTints)["water_still"];
+        Check(report, "preview water tint multiplies RGB and keeps the alpha",
+            "8,17,25|96",
+            $"{Pixel(waterPreview)}|{waterPreview.Rgba[3]}");
         var grassSideSet = new TextureSet();
         grassSideSet.Images["grass_block_side"] = new TextureImage(2, 1, new byte[]
         {
@@ -2477,11 +2540,119 @@ internal static class SelfTest
         Check(report, "a project without custom tints keeps the default colours", false,
             Project.CreateEmpty().Serialize().Contains("\"tints\"", StringComparison.Ordinal));
         Project badTints = Project.FromJson(
-            "{\"version\":7,\"zones\":[{\"name\":\"z\",\"tints\":{\"leaves\":\"bad\",\"grass\":\"#010203\",\"grass_block\":\"#040506\"}}]}");
+            "{\"version\":7,\"zones\":[{\"name\":\"z\",\"tints\":{\"leaves\":\"bad\",\"grass\":\"#010203\",\"grass_block\":\"#040506\",\"water\":\"#070809\"}}]}");
         Check(report, "bad tint hex in a project falls back to the default",
-            "#59AE30|#010203|#040506",
+            "#59AE30|#010203|#040506|#070809",
             $"{badTints.CurrentZone.Tints.Leaves.Hex}|{badTints.CurrentZone.Tints.Grass.Hex}|"
-            + $"{badTints.CurrentZone.Tints.GrassBlock.Hex}");
+            + $"{badTints.CurrentZone.Tints.GrassBlock.Hex}|{badTints.CurrentZone.Tints.Water.Hex}");
+
+        // ---- colour presets: built-in presets and custom presets in appdata ----
+        string emptyPresetDir = Path.Combine(Path.GetTempPath(), "mcintosm64-nopresets-" + Guid.NewGuid().ToString("N"));
+        IReadOnlyList<BlockTintPreset> presets = BlockTintPresets.List(emptyPresetDir);
+        Check(report, "the built-in presets keep their names in order",
+            "default,Summer,Winter,early_autumn,late_autumn,pinkworld,magical,ashes",
+            string.Join(",", presets.Select(preset => preset.Name)));
+        BlockTintPreset Preset(string name) => presets.First(preset => preset.Name == name);
+        Check(report, "the default preset is the default colours",
+            BlockTints.Default.Key, Preset("default").Tints.Key);
+        Check(report, "Summer makes water cyan and grass and leaves brighter",
+            true,
+            Preset("Summer").Tints.Water.G > BlockTints.Default.Water.G
+            && Preset("Summer").Tints.Water.R < BlockTints.Default.Water.R
+            && Preset("Summer").Tints.Grass.G > BlockTints.Default.Grass.G
+            && Preset("Summer").Tints.Leaves.G > BlockTints.Default.Leaves.G
+            && Preset("Summer").Tints.Leaves.R > BlockTints.Default.Leaves.R);
+        BlockTints winter = Preset("Winter").Tints;
+        Check(report, "Winter darkens water, whitens leaves and grass_block, greens grass blue",
+            true,
+            winter.Water.B < BlockTints.Default.Water.B
+            && winter.Leaves == new BlockTint(255, 255, 255)
+            && winter.GrassBlock == new BlockTint(255, 255, 255)
+            && winter.Grass.G > winter.Grass.R && winter.Grass.B > winter.Grass.R);
+        BlockTints earlyAutumn = Preset("early_autumn").Tints;
+        BlockTints lateAutumn = Preset("late_autumn").Tints;
+        Check(report, "early and late autumn keep the default water and tint grass and leaves",
+            true,
+            earlyAutumn.Water == BlockTints.Default.Water
+            && lateAutumn.Water == BlockTints.Default.Water
+            && earlyAutumn.Grass != BlockTints.Default.Grass
+            && earlyAutumn.Leaves != BlockTints.Default.Leaves
+            && lateAutumn.Grass != BlockTints.Default.Grass
+            && lateAutumn.Leaves != BlockTints.Default.Leaves
+            && earlyAutumn.Leaves.R > earlyAutumn.Leaves.B
+            && lateAutumn.Leaves.R > lateAutumn.Leaves.G);
+        BlockTints pink = Preset("pinkworld").Tints;
+        Check(report, "pinkworld tints all four colours pink",
+            true,
+            new[] { pink.Leaves, pink.Grass, pink.GrassBlock, pink.Water }
+                .All(tint => tint.R > tint.G && tint.R > tint.B && tint.B > tint.G));
+        BlockTints magical = Preset("magical").Tints;
+        Check(report, "magical has blue grass and purple leaves",
+            true,
+            magical.Grass.B > magical.Grass.R
+            && magical.Leaves.B > magical.Leaves.G && magical.Leaves.R > magical.Leaves.G);
+        BlockTints ashes = Preset("ashes").Tints;
+        Check(report, "ashes has grey grass and leaves and default water",
+            true,
+            ashes.Grass.R == ashes.Grass.G && ashes.Grass.G == ashes.Grass.B
+            && ashes.Leaves.R == ashes.Leaves.G && ashes.Leaves.G == ashes.Leaves.B
+            && ashes.Water == BlockTints.Default.Water);
+        Check(report, "built-in preset names are reserved",
+            true,
+            BlockTintPresets.IsBuiltInName("Summer") && BlockTintPresets.IsBuiltInName("default")
+            && !BlockTintPresets.IsBuiltInName("Mon preset"));
+        string presetDir = Path.Combine(Path.GetTempPath(), "mcintosm64-presets-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            BlockTints summerTints = Preset("Summer").Tints;
+            Check(report, "a custom preset can be saved in the dedicated folder",
+                true, BlockTintPresets.SaveCustom("Mon preset", summerTints, out _, presetDir));
+            List<BlockTintPreset> withCustom = BlockTintPresets.List(presetDir);
+            BlockTintPreset? loadedCustom = withCustom.FirstOrDefault(preset => preset.Name == "Mon preset");
+            Check(report, "a custom preset loads back with its four colours",
+                "False|#6FE24A|#6FE24A|#A6EC5A|#35CFE0",
+                loadedCustom is null
+                    ? "missing"
+                    : $"{loadedCustom.BuiltIn}|{loadedCustom.Tints.Leaves.Hex}|{loadedCustom.Tints.Grass.Hex}|"
+                      + $"{loadedCustom.Tints.GrassBlock.Hex}|{loadedCustom.Tints.Water.Hex}");
+            Check(report, "a built-in preset cannot be overwritten by a custom one",
+                false, BlockTintPresets.SaveCustom("Summer", summerTints, out _, presetDir));
+            Check(report, "a built-in preset cannot be deleted",
+                "False|True",
+                $"{BlockTintPresets.DeleteCustom("Summer", presetDir)}|"
+                + $"{BlockTintPresets.List(presetDir).Any(preset => preset.Name == "Summer")}");
+            Check(report, "preset name validation refuses empty, too long and reserved names",
+                "bad|bad|bad|ok",
+                $"{(BlockTintPresets.ValidateName("") is null ? "ok" : "bad")}|"
+                + $"{(BlockTintPresets.ValidateName(new string('x', 41)) is null ? "ok" : "bad")}|"
+                + $"{(BlockTintPresets.ValidateName("Summer") is null ? "ok" : "bad")}|"
+                + $"{(BlockTintPresets.ValidateName("Mon autre preset") is null ? "ok" : "bad")}");
+            BlockTints winterTints = Preset("Winter").Tints;
+            Check(report, "two custom presets differing only by punctuation stay separate",
+                true,
+                BlockTintPresets.SaveCustom("Mon-preset", winterTints, out _, presetDir));
+            List<BlockTintPreset> bothCustom = BlockTintPresets.List(presetDir);
+            Check(report, "both punctuation variants load with their own colours",
+                "#35CFE0|#2E5EA8",
+                $"{bothCustom.FirstOrDefault(preset => preset.Name == "Mon preset")?.Tints.Water.Hex}|"
+                + $"{bothCustom.FirstOrDefault(preset => preset.Name == "Mon-preset")?.Tints.Water.Hex}");
+            Check(report, "deleting one punctuation variant keeps the other",
+                "True|True|True",
+                $"{BlockTintPresets.DeleteCustom("Mon-preset", presetDir)}|"
+                + $"{BlockTintPresets.List(presetDir).All(preset => preset.Name != "Mon-preset")}|"
+                + $"{BlockTintPresets.List(presetDir).Any(preset => preset.Name == "Mon preset")}");
+            Check(report, "a custom preset can be deleted",
+                "True|True",
+                $"{BlockTintPresets.DeleteCustom("Mon preset", presetDir)}|"
+                + $"{BlockTintPresets.List(presetDir).All(preset => preset.Name != "Mon preset")}");
+            Check(report, "the custom presets live in a dedicated appdata folder",
+                true, BlockTintPresets.PresetsDir().EndsWith(
+                    Path.Combine("SM64xMinecraft", BlockTintPresets.FolderName), StringComparison.Ordinal));
+        }
+        finally
+        {
+            try { Directory.Delete(presetDir, true); } catch (IOException) { }
+        }
 
         // ---- block textures: wood families, split faces, tints, old mappings ----
         string Faces(string id) => BlockCatalog.Get(id) is { } def
@@ -3950,6 +4121,367 @@ internal static class SelfTest
             }
         }
 
+        // ---- water tint: the exported water texture keeps its alpha ----
+        string waterTintTemp = Path.Combine(Path.GetTempPath(), "mcintosm64-watertint-selftest-" + Guid.NewGuid().ToString("N"));
+        string waterTintPack = Path.Combine(waterTintTemp, "pack");
+        try
+        {
+            var waterTintPixels = new byte[16 * 16 * 4];
+            for (int i = 0; i < waterTintPixels.Length; i += 4)
+            {
+                waterTintPixels[i] = 200;
+                waterTintPixels[i + 1] = 200;
+                waterTintPixels[i + 2] = 200;
+                waterTintPixels[i + 3] = 200;
+            }
+
+            // four texels with known alphas: 96, 160, 255 and 0
+            waterTintPixels[3] = 96;
+            waterTintPixels[7] = 160;
+            waterTintPixels[63] = 255;
+            waterTintPixels[1023] = 0;
+            using (var waterTintBitmap = Bitmap.FromTextureImage(new TextureImage(16, 16, waterTintPixels)))
+            {
+                Check(report, "the synthetic water texture is written", true,
+                    Bitmap.SavePng(waterTintBitmap,
+                        Path.Combine(waterTintPack, "textures", "block", "water_still.png")));
+            }
+
+            var waterTintProject = Project.CreateEmpty();
+            waterTintProject.Name = "water_tint_test";
+            waterTintProject.CurrentZone.WorldLimit = false;
+            waterTintProject.Alpha = false;
+            waterTintProject.Textures = true;
+            waterTintProject.AssetsDir = waterTintPack;
+            waterTintProject.CurrentZone.Tints = new BlockTints(
+                BlockTints.Default.Leaves, BlockTints.Default.Grass, BlockTints.Default.GrassBlock,
+                new BlockTint(11, 22, 33));
+            var waterTintStructure = new Structure((1, 1, 1),
+                new[] { new BlockState("minecraft:water") }, new[] { 0 });
+            waterTintProject.CurrentZone.AttachStructure(
+                waterTintStructure, Array.Empty<byte>(), "water_tint.schem");
+            ExportReport waterTintExport = ModExporter.Export(waterTintProject, Path.Combine(waterTintTemp, "mod"));
+            string waterTintPng = Path.Combine(
+                waterTintExport.ModDir, "levels", "castle_grounds", "tex_00.rgba16.png");
+            TextureImage? waterTintOut = Bitmap.Decode(waterTintPng) is { } waterTintDecoded
+                ? Bitmap.ToTextureImage(waterTintDecoded)
+                : null;
+            Check(report, "the exported water texture is a 16x16 RGBA image",
+                true, waterTintOut is { Width: 16, Height: 16 } && waterTintOut.Rgba.Length == 16 * 16 * 4);
+            Check(report, "water export keeps the alpha of every texel",
+                "96|160|255|0",
+                waterTintOut is null
+                    ? "missing"
+                    : $"{waterTintOut.Rgba[3]}|{waterTintOut.Rgba[7]}|{waterTintOut.Rgba[63]}|{waterTintOut.Rgba[1023]}");
+            Check(report, "exported water RGB uses the section water colour",
+                "8,17,25",
+                waterTintOut is null
+                    ? "missing"
+                    : $"{waterTintOut.Rgba[0]},{waterTintOut.Rgba[1]},{waterTintOut.Rgba[2]}");
+        }
+        finally
+        {
+            try { Directory.Delete(waterTintTemp, true); } catch (IOException) { }
+        }
+
+        // ---- per-section tints: each section exports its own texture PNGs ----
+        string sectionTintTemp = Path.Combine(Path.GetTempPath(),
+            "mcintosm64-sectiontint-selftest-" + Guid.NewGuid().ToString("N"));
+        string sectionTintPack = Path.Combine(sectionTintTemp, "pack");
+        try
+        {
+            void WriteTintGrey(string name, byte alpha)
+            {
+                var pixels = new byte[16 * 16 * 4];
+                for (int i = 0; i < pixels.Length; i += 4)
+                {
+                    pixels[i] = 200;
+                    pixels[i + 1] = 200;
+                    pixels[i + 2] = 200;
+                    pixels[i + 3] = alpha;
+                }
+
+                using var bitmap = Bitmap.FromTextureImage(new TextureImage(16, 16, pixels));
+                Check(report, $"the synthetic {name} section texture is written", true,
+                    Bitmap.SavePng(bitmap, Path.Combine(sectionTintPack, "textures", "block", name + ".png")));
+            }
+
+            WriteTintGrey("oak_leaves", 255);
+            WriteTintGrey("stone", 255);
+            WriteTintGrey("water_still", 200);
+
+            var sectionTintProject = Project.CreateEmpty();
+            sectionTintProject.Name = "section_tint_test";
+            sectionTintProject.CurrentZone.WorldLimit = false;
+            sectionTintProject.Alpha = true;
+            sectionTintProject.Textures = true;
+            sectionTintProject.AssetsDir = sectionTintPack;
+            var sectionTintStructure = new Structure((3, 1, 1),
+                new[]
+                {
+                    new BlockState("minecraft:oak_leaves"),
+                    new BlockState("minecraft:stone"),
+                    new BlockState("minecraft:water"),
+                },
+                new[] { 0, 1, 2 });
+            Zone tintSectionHub = sectionTintProject.CurrentZone;
+            tintSectionHub.Name = "Hub";
+            tintSectionHub.Areas[0].Name = "First";
+            tintSectionHub.Areas[0].AttachStructure(
+                sectionTintStructure, Array.Empty<byte>(), "first.schem");
+            tintSectionHub.Areas[0].Tints = BlockTints.Default with
+            {
+                Leaves = new BlockTint(255, 0, 0),
+                Water = new BlockTint(0, 255, 0),
+            };
+            ZoneArea tintSecond = sectionTintProject.AddArea("Second");
+            tintSecond.AttachStructure(sectionTintStructure, Array.Empty<byte>(), "second.schem");
+            tintSecond.Tints = BlockTints.Default with
+            {
+                Leaves = new BlockTint(0, 0, 255),
+                Water = new BlockTint(255, 255, 0),
+            };
+            ZoneArea tintThird = sectionTintProject.AddArea("Third");
+            tintThird.AttachStructure(sectionTintStructure, Array.Empty<byte>(), "third.schem");
+            tintThird.Tints = BlockTints.Default with
+            {
+                Leaves = new BlockTint(255, 0, 0),
+                Water = new BlockTint(0, 0, 255),
+            };
+            tintSectionHub.EntryArea = 0;
+
+            ExportReport sectionTintExport = ModExporter.Export(
+                sectionTintProject, Path.Combine(sectionTintTemp, "mod"));
+            string sectionLevel = Path.Combine(sectionTintExport.ModDir, "levels", "castle_grounds");
+            string[] sectionPngs = Directory.GetFiles(sectionLevel, "tex_*.rgba16.png");
+            string TintPixelKey(string path)
+            {
+                TextureImage? image = Bitmap.Decode(path) is { } decoded
+                    ? Bitmap.ToTextureImage(decoded)
+                    : null;
+                return image is null
+                    ? "missing"
+                    : $"{image.Rgba[0]},{image.Rgba[1]},{image.Rgba[2]},{image.Rgba[3]}";
+            }
+
+            string[] sectionPixels = sectionPngs.Select(TintPixelKey)
+                .OrderBy(s => s, StringComparer.Ordinal).ToArray();
+            Check(report,
+                "each section colour gets its own PNG; a shared colour reuses it and untinted stone stays single", 6,
+                sectionPixels.Length);
+            Check(report,
+                "section PNGs carry their own leaves and water colours with water alpha",
+                "0,0,200,200|0,0,200,255|0,200,0,200|200,0,0,255|200,200,0,200|200,200,200,255",
+                string.Join("|", sectionPixels));
+
+            string sectionModel = File.ReadAllText(Path.Combine(sectionLevel, "model.inc.c"));
+            string TintSectionMaterials(string text, string areaPrefix)
+            {
+                var found = new SortedSet<string>(StringComparer.Ordinal);
+                foreach (System.Text.RegularExpressions.Match mesh in System.Text.RegularExpressions.Regex.Matches(
+                    text,
+                    @"Gfx " + System.Text.RegularExpressions.Regex.Escape(areaPrefix) +
+                    @"[A-Za-z0-9_]+_mesh_layer_\d+\[\] = \{([\s\S]*?)\};"))
+                {
+                    foreach (System.Text.RegularExpressions.Match mat in System.Text.RegularExpressions.Regex.Matches(
+                        mesh.Groups[1].Value, @"castle_grounds_mat_([oa]_\d+)"))
+                    {
+                        found.Add(mat.Groups[1].Value);
+                    }
+                }
+
+                return string.Join(",", found);
+            }
+
+            Check(report, "the first section reads its own leaves and water PNG slots",
+                "a_0,a_3,o_2", TintSectionMaterials(sectionModel, "castle_grounds_a1_"));
+            Check(report, "the second section reads its own leaves and water PNG slots",
+                "a_1,a_4,o_2", TintSectionMaterials(sectionModel, "castle_grounds_a2_"));
+            Check(report, "the third section reuses the first leaves PNG and has its own water slot",
+                "a_0,a_5,o_2", TintSectionMaterials(sectionModel, "castle_grounds_a3_"));
+
+            // without textures, the flat vertex colours follow the section too
+            sectionTintProject.Textures = false;
+            ExportReport sectionFlatExport = ModExporter.Export(
+                sectionTintProject, Path.Combine(sectionTintTemp, "flat"));
+            string flatSectionModel = File.ReadAllText(Path.Combine(
+                sectionFlatExport.ModDir, "levels", "castle_grounds", "model.inc.c"));
+            HashSet<(int R, int G, int B)> TintSectionColours(string text, string areaPrefix)
+            {
+                var colours = new HashSet<(int R, int G, int B)>();
+                foreach (System.Text.RegularExpressions.Match vtx in System.Text.RegularExpressions.Regex.Matches(
+                    text,
+                    @"Vtx " + System.Text.RegularExpressions.Regex.Escape(areaPrefix) +
+                    @"[A-Za-z0-9_]+\[\] = \{([\s\S]*?)\};"))
+                {
+                    foreach (System.Text.RegularExpressions.Match rgb in System.Text.RegularExpressions.Regex.Matches(
+                        vtx.Groups[1].Value,
+                        @"\{0x([0-9A-F]{2}), 0x([0-9A-F]{2}), 0x([0-9A-F]{2}), 0x[0-9A-F]{2}\}"))
+                    {
+                        colours.Add((Convert.ToInt32(rgb.Groups[1].Value, 16),
+                            Convert.ToInt32(rgb.Groups[2].Value, 16),
+                            Convert.ToInt32(rgb.Groups[3].Value, 16)));
+                    }
+                }
+
+                return colours;
+            }
+
+            HashSet<(int R, int G, int B)> firstFlat = TintSectionColours(flatSectionModel, "castle_grounds_a1_");
+            HashSet<(int R, int G, int B)> secondFlat = TintSectionColours(flatSectionModel, "castle_grounds_a2_");
+            HashSet<(int R, int G, int B)> thirdFlat = TintSectionColours(flatSectionModel, "castle_grounds_a3_");
+            Check(report, "flat section 1 keeps its red leaves and green water colours", true,
+                firstFlat.Any(c => c.R > 0 && c.G == 0 && c.B == 0)
+                && firstFlat.Any(c => c.R == 0 && c.G > 0 && c.B == 0)
+                && !firstFlat.Any(c => c.R == 0 && c.G == 0 && c.B > 0));
+            Check(report, "flat section 2 keeps its blue leaves and yellow water colours", true,
+                secondFlat.Any(c => c.R == 0 && c.G == 0 && c.B > 0)
+                && secondFlat.Any(c => c.R > 0 && c.G > 0 && c.B == 0)
+                && !secondFlat.Any(c => c.R > 0 && c.G == 0 && c.B == 0));
+            Check(report, "flat section 3 shares red leaves and has blue water", true,
+                thirdFlat.Any(c => c.R > 0 && c.G == 0 && c.B == 0)
+                && thirdFlat.Any(c => c.R == 0 && c.G == 0 && c.B > 0));
+
+            // grass_block side is a composite: each section tints its own overlay PNG
+            void WriteTintOverlay(string name)
+            {
+                var pixels = new byte[16 * 16 * 4];
+                for (int y = 0; y < 16; y++)
+                {
+                    for (int x = 0; x < 16; x++)
+                    {
+                        int i = ((y * 16) + x) * 4;
+                        pixels[i] = 200;
+                        pixels[i + 1] = 200;
+                        pixels[i + 2] = 200;
+                        pixels[i + 3] = (byte)(x < 8 ? 0 : 255);
+                    }
+                }
+
+                using var bitmap = Bitmap.FromTextureImage(new TextureImage(16, 16, pixels));
+                Check(report, $"the synthetic {name} section texture is written", true,
+                    Bitmap.SavePng(bitmap, Path.Combine(sectionTintPack, "textures", "block", name + ".png")));
+            }
+
+            WriteTintGrey("grass_block_top", 255);
+            WriteTintGrey("grass_block_side", 255);
+            WriteTintGrey("dirt", 255);
+            WriteTintOverlay("grass_block_side_overlay");
+
+            var grassTintProject = Project.CreateEmpty();
+            grassTintProject.Name = "section_grass_test";
+            grassTintProject.CurrentZone.WorldLimit = false;
+            grassTintProject.Textures = true;
+            grassTintProject.AssetsDir = sectionTintPack;
+            var grassBlockStructure = new Structure((1, 1, 1),
+                new[] { new BlockState("minecraft:grass_block") }, new[] { 0 });
+            Zone grassTintHub = grassTintProject.CurrentZone;
+            grassTintHub.Name = "Hub";
+            grassTintHub.Areas[0].AttachStructure(
+                grassBlockStructure, Array.Empty<byte>(), "grass_a.schem");
+            grassTintHub.Areas[0].Tints = BlockTints.Default with
+            {
+                GrassBlock = new BlockTint(255, 0, 0),
+            };
+            ZoneArea grassTintSecond = grassTintProject.AddArea("Second");
+            grassTintSecond.AttachStructure(grassBlockStructure, Array.Empty<byte>(), "grass_b.schem");
+            grassTintSecond.Tints = BlockTints.Default with
+            {
+                GrassBlock = new BlockTint(0, 0, 255),
+            };
+
+            ExportReport grassTintExport = ModExporter.Export(
+                grassTintProject, Path.Combine(sectionTintTemp, "grass"));
+            string grassTintLevel = Path.Combine(
+                grassTintExport.ModDir, "levels", "castle_grounds");
+            bool redSide = false;
+            bool blueSide = false;
+            foreach (string file in Directory.GetFiles(grassTintLevel, "tex_*.rgba16.png"))
+            {
+                TextureImage? grassImage = Bitmap.Decode(file) is { } decodedGrass
+                    ? Bitmap.ToTextureImage(decodedGrass)
+                    : null;
+                if (grassImage is null || grassImage.Width != 16 || grassImage.Height != 16)
+                {
+                    continue;
+                }
+
+                // pixel 0 is under the transparent half of the overlay (dirt stays
+                // grey); pixel 15,0 is under the tinted fringe
+                bool baseGrey = grassImage.Rgba[0] == 200 && grassImage.Rgba[1] == 200
+                    && grassImage.Rgba[2] == 200;
+                if (!baseGrey)
+                {
+                    continue;
+                }
+
+                int fringe = 15 * 4;
+                redSide |= grassImage.Rgba[fringe] == 200 && grassImage.Rgba[fringe + 1] == 0
+                    && grassImage.Rgba[fringe + 2] == 0;
+                blueSide |= grassImage.Rgba[fringe] == 0 && grassImage.Rgba[fringe + 1] == 0
+                    && grassImage.Rgba[fringe + 2] == 200;
+            }
+
+            Check(report, "each section exports its own tinted grass_block side composite", true,
+                redSide && blueSide);
+
+            string grassTintModel = File.ReadAllText(Path.Combine(grassTintLevel, "model.inc.c"));
+            Check(report, "the first section reads its own grass_block side and top slots",
+                "o_0,o_1,o_3", TintSectionMaterials(grassTintModel, "castle_grounds_a1_"));
+            Check(report, "the second section reads its own grass_block side and top slots",
+                "o_0,o_2,o_4", TintSectionMaterials(grassTintModel, "castle_grounds_a2_"));
+
+            // UV overflow halves every slot of the same texture, with its own colour
+            var wideTintProject = Project.CreateEmpty();
+            wideTintProject.Name = "section_wide_test";
+            wideTintProject.CurrentZone.WorldLimit = false;
+            wideTintProject.Alpha = false;
+            wideTintProject.Textures = true;
+            wideTintProject.AssetsDir = sectionTintPack;
+            const int wideSide = 80;
+            var wideGrid = new int[wideSide];
+            Array.Fill(wideGrid, 0);
+            var wideWater = new Structure((wideSide, 1, 1),
+                new[] { new BlockState("minecraft:water") }, wideGrid);
+            Zone wideTintHub = wideTintProject.CurrentZone;
+            wideTintHub.Name = "Hub";
+            wideTintHub.Areas[0].AttachStructure(wideWater, Array.Empty<byte>(), "wide_a.schem");
+            wideTintHub.Areas[0].Tints = BlockTints.Default with
+            {
+                Water = new BlockTint(255, 0, 0),
+            };
+            ZoneArea wideSecond = wideTintProject.AddArea("Second");
+            wideSecond.AttachStructure(wideWater, Array.Empty<byte>(), "wide_b.schem");
+            wideSecond.Tints = BlockTints.Default with
+            {
+                Water = new BlockTint(0, 255, 0),
+            };
+
+            ExportReport wideTintExport = ModExporter.Export(
+                wideTintProject, Path.Combine(sectionTintTemp, "wide"));
+            string wideTintLevel = Path.Combine(wideTintExport.ModDir, "levels", "castle_grounds");
+            string[] widePngs = Directory.GetFiles(wideTintLevel, "tex_*.rgba16.png");
+            bool wideSizes = widePngs.Length == 2;
+            foreach (string file in widePngs)
+            {
+                TextureImage? wideImage = Bitmap.Decode(file) is { } decodedWide
+                    ? Bitmap.ToTextureImage(decodedWide)
+                    : null;
+                wideSizes &= wideImage is { Width: 8, Height: 8 };
+            }
+
+            Check(report, "a halved texture writes an 8x8 PNG per section colour", true, wideSizes);
+            Check(report, "both halved water PNGs keep their own colour and alpha",
+                "0,200,0,200|200,0,0,200",
+                string.Join("|", widePngs.Select(TintPixelKey).OrderBy(s => s, StringComparer.Ordinal)));
+            Check(report, "the halved section texture retry warns once for water_still", true,
+                wideTintExport.Warnings.Any(w => w.Contains("water_still") && w.Contains("8x8")));
+        }
+        finally
+        {
+            try { Directory.Delete(sectionTintTemp, true); } catch (IOException) { }
+        }
+
         // ---- full export of a wide water plane: water_still is halved ----
         string widePack = Path.Combine(root, "texture_minecraft", "assets", "minecraft");
         if (Directory.Exists(widePack))
@@ -4080,7 +4612,7 @@ internal static class SelfTest
                 Check(report, "the Lua sets the chill bully death height in the level init hook", true,
                     initHookStart >= 0 && initHookEnd > initHookStart
                     && luaText.Substring(initHookStart, initHookEnd - initHookStart).Contains(
-                        "gBehaviorValues.ChillBullyDeathPosY = ZONES[zi].death_y + 100", StringComparison.Ordinal));
+                        "gBehaviorValues.ChillBullyDeathPosY = area.death_y + 100", StringComparison.Ordinal));
                 Dictionary<(int X, int Y, int Z), Cell> luaCells =
                     ZoneCompiler.BuildCells(luaLake.CurrentZone, luaLake.Surface);
                 List<WaterOverride> luaOverrides = ZoneCompiler.WaterOverrides(luaCells);
@@ -4594,6 +5126,597 @@ internal static class SelfTest
         {
             try { File.Delete(starHistoryPath); } catch (IOException) { }
         }
+
+        RunAreaChecks(report, root);
+    }
+
+    /// <summary>
+    /// Multi-section levels: v7 migration, section editing, per-section red
+    /// coins and secrets, parent stars, two-area export and Lua indexing by
+    /// (level, area).
+    /// </summary>
+    private static void RunAreaChecks(Report report, string root)
+    {
+        static Structure Floor(int sx = 4, int sy = 2, int sz = 4)
+        {
+            int[] grid = new int[sx * sy * sz];
+            Array.Fill(grid, -1);
+            for (int z = 0; z < sz; z++)
+            {
+                for (int x = 0; x < sx; x++)
+                {
+                    grid[(z * sx) + x] = 0;
+                }
+            }
+
+            return new Structure((sx, sy, sz), new[] { new BlockState("minecraft:stone") }, grid);
+        }
+
+        // ---- v7 migration: one section per old zone, saved as v8 ----------
+        Project migrated = Project.FromJson(
+            "{\"version\":7,\"name\":\"old\",\"zones\":[{\"name\":\"oldzone\",\"kind\":\"hub\"," +
+            "\"objects\":[{\"kind\":\"spawn\",\"x\":1,\"y\":2,\"z\":1}]," +
+            "\"star_names\":[\"FIRST\"]}]}");
+        Check(report, "a v7 zone becomes a level with one section", 1, migrated.Zones[0].Areas.Count);
+        Check(report, "the migrated section has the default name", "section_1",
+            migrated.Zones[0].Areas[0].Name);
+        Check(report, "the migrated section keeps the old objects", 1,
+            migrated.Zones[0].Objects.Count);
+        Check(report, "the migrated level keeps the old star names", "FIRST",
+            string.Join("|", migrated.Zones[0].StarNames));
+        string migratedJson = migrated.Serialize();
+        using (JsonDocument migratedDoc = JsonDocument.Parse(migratedJson))
+        {
+            Check(report, "a project is written in version 8", 8,
+                migratedDoc.RootElement.GetProperty("version").GetInt32());
+            JsonElement zoneElement = migratedDoc.RootElement.GetProperty("zones")[0];
+            Check(report, "a saved zone holds its sections", 1,
+                zoneElement.GetProperty("areas").GetArrayLength());
+        }
+
+        // ---- section round-trip and target editing -------------------------
+        var roundProject = Project.CreateEmpty();
+        roundProject.Name = "round";
+        Zone roundHub = roundProject.CurrentZone;
+        roundHub.Name = "Hub";
+        roundHub.AttachStructure(Floor(), Array.Empty<byte>(), "hub.schem");
+        ZoneArea vault = roundProject.AddArea("Vault");
+        vault.AttachStructure(Floor(), Array.Empty<byte>(), "vault.schem");
+        vault.WorldLimit = false;
+        vault.Skybox = 2;
+        vault.Tints = BlockTints.Default with { Leaves = new BlockTint(10, 20, 30) };
+        vault.Objects.Add(new PlacedObject { Kind = "redcoin", X = 1.5, Y = 2, Z = 1.5 });
+        roundHub.EntryArea = 1;
+        Zone roundCourse = roundProject.AddZone("Course");
+        roundCourse.AttachStructure(Floor(), Array.Empty<byte>(), "course.schem");
+        ZoneArea cave = roundProject.AddArea("Cave");
+        cave.AttachStructure(Floor(), Array.Empty<byte>(), "cave.schem");
+        cave.Objects.Add(new PlacedObject
+        {
+            Kind = "teleporter", X = 1.5, Y = 2, Z = 1.5, Target = 0, TargetArea = 1,
+        });
+        string roundJson = roundProject.Serialize();
+        Project roundLoaded = Project.FromJson(roundJson);
+        Check(report, "a two-section level round-trips its sections", "hub:section_1,vault/course:section_1,cave",
+            string.Join("/", roundLoaded.Zones.Select(z => z.Name + ":" + string.Join(",", z.Areas.Select(a => a.Name)))));
+        Check(report, "the entry section survives the round-trip", "1/0",
+            $"{roundLoaded.Zones[0].EntryArea}/{roundLoaded.Zones[1].EntryArea}");
+        Check(report, "section settings survive the round-trip", "False/2/10,20,30",
+            $"{roundLoaded.Zones[0].Areas[1].WorldLimit}/{roundLoaded.Zones[0].Areas[1].Skybox}/" +
+            $"{roundLoaded.Zones[0].Areas[1].Tints.Leaves.R},{roundLoaded.Zones[0].Areas[1].Tints.Leaves.G},{roundLoaded.Zones[0].Areas[1].Tints.Leaves.B}");
+        Check(report, "a teleporter keeps its destination section", "0/1",
+            $"{roundLoaded.Zones[1].Areas[1].Objects[0].Target}/{roundLoaded.Zones[1].Areas[1].Objects[0].TargetArea}");
+        Check(report, "section objects stay in their own section", "1/1",
+            $"{roundLoaded.Zones[0].Areas[1].Objects.Count}/{roundLoaded.Zones[1].Areas[1].Objects.Count}");
+
+        var moveProject = Project.CreateEmpty();
+        Zone moveHub = moveProject.CurrentZone;
+        moveHub.Name = "MoveHub";
+        moveHub.Kind = ZoneKind.Hub;
+        moveHub.AttachStructure(Floor(), Array.Empty<byte>(), "move.schem");
+        moveHub.AddArea("B");
+        moveHub.AddArea("C");
+        moveHub.EntryArea = 2;
+        Zone moveOther = moveProject.AddZone("Other");
+        moveOther.AttachStructure(Floor(), Array.Empty<byte>(), "other.schem");
+        moveOther.Objects.Add(new PlacedObject
+        {
+            Kind = "teleporter", X = 1.5, Y = 2, Z = 1.5, Target = 0, TargetArea = 2,
+        });
+        moveProject.MoveArea(0, 2, -1);
+        Check(report, "moving a section keeps its entry and target on it", "1/1/c",
+            $"{moveHub.EntryArea}/{moveOther.Objects[0].TargetArea}/{moveHub.Areas[1].Name}");
+        moveProject.RemoveArea(0, 1);
+        Check(report, "removing a targeted section drops the teleporter target", "-1/0/0",
+            $"{moveOther.Objects[0].Target}/{moveOther.Objects[0].TargetArea}/{moveHub.EntryArea}");
+
+        // ---- changing the parent level of a section ------------------------
+        var parentProject = Project.CreateEmpty();
+        Zone parentFrom = parentProject.CurrentZone;
+        parentFrom.Name = "from";
+        parentFrom.Kind = ZoneKind.Hub;
+        parentFrom.AttachStructure(Floor(), Array.Empty<byte>(), "from.schem");
+        ZoneArea parentSecond = parentProject.AddArea("Second");
+        parentSecond.AttachStructure(Floor(), Array.Empty<byte>(), "second.schem");
+        parentFrom.AddArea("Third");
+        parentFrom.EntryArea = 2;
+        parentFrom.StarOrder = new List<string> { "-1", "a1:o0", "a2:o1" };
+        Zone parentTo = parentProject.AddZone("to");
+        parentTo.AttachStructure(Floor(), Array.Empty<byte>(), "to.schem");
+        parentTo.Objects.Add(new PlacedObject
+        {
+            Kind = "teleporter", X = 1.5, Y = 2, Z = 1.5, Target = 0, TargetArea = 1,
+        });
+        ZoneArea? reparented = parentProject.MoveAreaToZone(0, 1, 1);
+        Check(report, "moving a section to another parent changes its level", "to/second/1/1",
+            reparented is null ? "none"
+                : $"{reparented.DisplayName}/{parentProject.ActiveZone}/{parentTo.ActiveArea}");
+        Check(report, "the source level keeps its other sections and entry section", "Section 1|third/1",
+            $"{string.Join("|", parentFrom.Areas.Select(a => a.Name))}/{parentFrom.EntryArea}");
+        Check(report, "the target level keeps its sections and adopts the moved one", "Section 1|second/2",
+            $"{string.Join("|", parentTo.Areas.Select(a => a.Name))}/{parentTo.Areas.Count}");
+        Check(report, "star order keys of the source follow the removed section", "-1|a1:o1",
+            string.Join("|", parentFrom.StarOrder));
+        Check(report, "a teleporter to the moved section follows it", "1/1",
+            $"{parentTo.Areas[0].Objects[0].Target}/{parentTo.Areas[0].Objects[0].TargetArea}");
+        var lastProject = Project.CreateEmpty();
+        Zone lastFrom = lastProject.CurrentZone;
+        lastFrom.AttachStructure(Floor(), Array.Empty<byte>(), "last.schem");
+        Zone lastTo = lastProject.AddZone("dest");
+        lastTo.AttachStructure(Floor(), Array.Empty<byte>(), "dest.schem");
+        ZoneArea? lastMoved = lastProject.MoveAreaToZone(0, 0, 1);
+        Check(report, "moving the last section leaves an empty section in the old level", true,
+            lastMoved is not null && lastMoved.HasStructure && lastFrom.Areas.Count == 1
+            && !lastFrom.Areas[0].HasStructure && lastFrom.Areas[0].Owner == lastFrom);
+        while (lastTo.Areas.Count < Zone.MaxAreas)
+        {
+            lastTo.AddArea();
+        }
+
+        bool movedToFull = lastProject.MoveAreaToZone(0, 0, 1) is not null;
+        Check(report, "a full level refuses a section moved into it", "False/15",
+            $"{movedToFull}/{lastTo.Areas.Count}");
+
+        // a parent change drops the stale history entries of the old level
+        string reparentHistoryPath = Path.Combine(Path.GetTempPath(),
+            "mcintosm64-reparent-history-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var rhp = Project.CreateEmpty();
+            Zone rhFrom = rhp.CurrentZone;
+            rhFrom.Name = "histfrom";
+            rhFrom.AttachStructure(Floor(), Array.Empty<byte>(), "hfrom.schem");
+            ZoneArea rhSecond = rhp.AddArea("Second");
+            rhSecond.AttachStructure(Floor(), Array.Empty<byte>(), "hsecond.schem");
+            rhSecond.Objects.Add(new PlacedObject { Kind = "redcoin", X = 1, Y = 2, Z = 1 });
+            Zone rhTo = rhp.AddZone("histto");
+            rhTo.AttachStructure(Floor(), Array.Empty<byte>(), "hto.schem");
+            rhTo.Objects.Add(new PlacedObject
+            {
+                Kind = "teleporter", X = 1.5, Y = 2, Z = 1.5, Target = 0, TargetArea = 1,
+            });
+            Zone rhKeep = rhp.AddZone("histkeep");
+            rhKeep.AttachStructure(Floor(), Array.Empty<byte>(), "hkeep.schem");
+            rhKeep.Objects.Add(new PlacedObject { Kind = "coin", X = 1, Y = 2, Z = 1 });
+            var rhHistory = new ObjectHistory(reparentHistoryPath);
+            rhHistory.SetProject(rhp.Uid);
+            rhFrom.ActiveArea = 1;
+            rhHistory.Push(rhFrom, "edit moved section");
+            rhFrom.Objects.Add(new PlacedObject { Kind = "goomba", X = 2, Y = 2, Z = 2 });
+            rhTo.ActiveArea = 0;
+            rhHistory.Push(rhTo, "edit teleporter");
+            rhTo.Objects[0].TargetArea = 0;
+            rhKeep.ActiveArea = 0;
+            rhKeep.Objects.Add(new PlacedObject { Kind = "coin", X = 3, Y = 2, Z = 3 });
+            rhHistory.Push(rhKeep, "edit keep");
+            ZoneArea? rhMoved = rhp.MoveAreaToZone(0, 1, 1);
+            rhHistory.DropForSectionChange("histfrom", 0);
+            HistoryState? firstUndo = rhHistory.Undo(rhp);
+            HistoryState? secondUndo = rhHistory.Undo(rhp);
+            Check(report, "a parent change drops the stale history of the old level", true,
+                rhMoved is not null && firstUndo?.Zone == "histkeep" && secondUndo is null
+                && rhFrom.Objects.Count == 0 && rhFrom.Areas.Count == 1);
+        }
+        finally
+        {
+            try { File.Delete(reparentHistoryPath); } catch (IOException) { }
+        }
+
+        // star order keys follow their section when sections move or go away
+        var orderProject = Project.CreateEmpty();
+        Zone orderZone = orderProject.CurrentZone;
+        orderZone.AttachStructure(Floor(), Array.Empty<byte>(), "order.schem");
+        orderZone.AddArea("second");
+        orderZone.StarOrder = new List<string> { "-1", "a1:o3", "a1:-2" };
+        orderProject.MoveArea(0, 1, -1);
+        Check(report, "moving a section remaps the star order keys", "a1:-1|o3|-2",
+            string.Join("|", orderZone.StarOrder));
+        orderZone.StarOrder = new List<string> { "a1:-1", "o3", "-2" };
+        orderProject.RemoveArea(0, 1);
+        Check(report, "removing a section drops its star order keys", "o3|-2",
+            string.Join("|", orderZone.StarOrder));
+        var startZone = new Zone { Name = "hub", Kind = ZoneKind.Hub };
+        startZone.AttachStructure(Floor(), Array.Empty<byte>(), "starthub.schem");
+        startZone.AddArea("second");
+        startZone.Areas[1].AttachStructure(Floor(), Array.Empty<byte>(), "starthub2.schem");
+        startZone.EntryArea = 1;
+        var startProject = Project.CreateEmpty();
+        startProject.Name = "start_area";
+        var startPlan = new List<LevelPlanEntry>
+        {
+            new(0, startZone,
+                new List<AreaPlanEntry>
+                {
+                    new(0, startZone.Areas[0], new List<Chunk>(), new Vec3d(0, 0, 0), 100,
+                        new Dictionary<int, int>(), 0, 0, 0, 0, -100),
+                    new(1, startZone.Areas[1], new List<Chunk>(), new Vec3d(0, 0, 0), 100,
+                        new Dictionary<int, int>(), 0, 0, 0, 0, -100),
+                },
+                100, 0, Enumerable.Range(1, 6).Select(i => $"STAR {i}").ToList(),
+                "castle_grounds", "LEVEL_CASTLE_GROUNDS"),
+        };
+        string startLua = LuaWriter.Mod(startProject, "start_area", startPlan, 0, 0, 80, 200);
+        Check(report, "the hub entry area is used by the start code", true,
+            startLua.Contains("warp_to_level(START, START_AREA, 1)")
+            && startLua.Contains("local START_AREA = 2")
+            && startLua.Contains("local start_done = not network_is_server()"));
+
+        // ---- undo / redo selects the section of the entry ---------------
+        string areaHistoryPath = Path.Combine(Path.GetTempPath(),
+            "mcintosm64-area-history-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var hp = Project.CreateEmpty();
+            Zone hz = hp.CurrentZone;
+            hz.Name = "hist";
+            hz.AttachStructure(Floor(), Array.Empty<byte>(), "hist.schem");
+            hz.AddArea("Second");
+            hz.Areas[1].AttachStructure(Floor(), Array.Empty<byte>(), "hist2.schem");
+            hz.ActiveArea = 0;
+            hz.Objects.Add(new PlacedObject { Kind = "coin", X = 1, Y = 2, Z = 1 });
+            var areaHistory = new ObjectHistory(areaHistoryPath);
+            areaHistory.SetProject(hp.Uid);
+            hz.Objects.Add(new PlacedObject { Kind = "goomba", X = 2, Y = 2, Z = 2 });
+            hz.ActiveArea = 1;
+            hz.Objects.Add(new PlacedObject { Kind = "redcoin", X = 1, Y = 2, Z = 1 });
+            areaHistory.Push(hz, "second section");
+            hz.Objects.Add(new PlacedObject { Kind = "star", X = 2, Y = 2, Z = 2 });
+            HistoryState? areaUndo = areaHistory.Undo(hp);
+            areaUndo?.Restore(hz);
+            Check(report, "undo restores the pushed section and selects it", "1/1",
+                $"{hz.ActiveArea}/{hz.Objects.Count}");
+            Check(report, "undo leaves the other section alone", 2, hz.Areas[0].Objects.Count);
+            HistoryState? areaRedo = areaHistory.Redo(hp);
+            areaRedo?.Restore(hz);
+            Check(report, "redo restores the section after the edit", "1/2",
+                $"{hz.ActiveArea}/{hz.Objects.Count}");
+        }
+        finally
+        {
+            try { File.Delete(areaHistoryPath); } catch (IOException) { }
+        }
+
+        // ---- red coins and secrets are checked per section ----------------
+        var checkProject = Project.CreateEmpty();
+        Zone checkedZone = checkProject.CurrentZone;
+        checkedZone.Name = "checks";
+        checkedZone.AttachStructure(Floor(), Array.Empty<byte>(), "checks.schem");
+        for (int i = 0; i < 8; i++)
+        {
+            checkedZone.Objects.Add(new PlacedObject { Kind = "redcoin", X = 1, Y = 2, Z = 1 });
+        }
+
+        checkedZone.Objects.Add(new PlacedObject { Kind = "redstar", X = 2, Y = 2, Z = 2 });
+        for (int i = 0; i < 4; i++)
+        {
+            checkedZone.Objects.Add(new PlacedObject { Kind = ProjectNames.SecretKind, X = 1, Y = 2, Z = 1 });
+        }
+
+        checkedZone.Objects.Add(new PlacedObject { Kind = ProjectNames.SecretSpotKind, X = 2, Y = 2, Z = 2 });
+        ZoneArea checkedB = checkedZone.AddArea("B");
+        checkedB.AttachStructure(Floor(), Array.Empty<byte>(), "checksB.schem");
+        for (int i = 0; i < 7; i++)
+        {
+            checkedB.Objects.Add(new PlacedObject { Kind = "redcoin", X = 1, Y = 2, Z = 1 });
+        }
+
+        checkedB.Objects.Add(new PlacedObject { Kind = "redstar", X = 2, Y = 2, Z = 2 });
+        for (int i = 0; i < 5; i++)
+        {
+            checkedB.Objects.Add(new PlacedObject { Kind = ProjectNames.SecretKind, X = 1, Y = 2, Z = 1 });
+        }
+
+        checkedZone.Areas[0].Objects.Add(new PlacedObject
+        {
+            Kind = "teleporter", X = 1.5, Y = 2, Z = 1.5, Target = 0, TargetArea = 0,
+        });
+        string checkedAName = checkedZone.Areas[0].Name;
+        string checkedBName = checkedB.Name;
+        IReadOnlyList<string> checkIssues = ModExporter.Preflight(checkProject);
+        Check(report, "the red-coin check names the failing section only", true,
+            checkIssues.Any(i => i.Contains($"section '{checkedBName}'") && i.Contains("7 red coins"))
+            && !checkIssues.Any(i => i.Contains($"section '{checkedAName}'") && i.Contains("red coins")));
+        Check(report, "the secrets check is independent per section", true,
+            checkIssues.Any(i => i.Contains($"section '{checkedBName}'") && i.Contains("no secret star receptacle"))
+            && checkIssues.Any(i => i.Contains($"section '{checkedAName}'") && i.Contains("4 secret triggers")));
+        Check(report, "a teleporter to its own section is reported", true,
+            checkIssues.Any(i => i.Contains("points at its own section")));
+
+        // ---- parent stars: acts and names shared across the sections ------
+        var starProject = Project.CreateEmpty();
+        Zone starZone = starProject.CurrentZone;
+        starZone.Name = "stars";
+        starZone.AttachStructure(Floor(), Array.Empty<byte>(), "stars.schem");
+        for (int i = 0; i < 8; i++)
+        {
+            starZone.Objects.Add(new PlacedObject { Kind = "redcoin", X = 1, Y = 2, Z = 1 });
+        }
+
+        starZone.Objects.Add(new PlacedObject { Kind = "redstar", X = 2, Y = 2, Z = 2 });
+        for (int i = 0; i < 5; i++)
+        {
+            starZone.Objects.Add(new PlacedObject { Kind = ProjectNames.SecretKind, X = 1, Y = 2, Z = 1 });
+        }
+
+        starZone.Objects.Add(new PlacedObject { Kind = ProjectNames.SecretSpotKind, X = 2, Y = 2, Z = 2 });
+        ZoneArea starB = starZone.AddArea("B");
+        starB.AttachStructure(Floor(), Array.Empty<byte>(), "starsB.schem");
+        for (int i = 0; i < 8; i++)
+        {
+            starB.Objects.Add(new PlacedObject { Kind = "redcoin", X = 1, Y = 2, Z = 1 });
+        }
+
+        starB.Objects.Add(new PlacedObject { Kind = "redstar", X = 2, Y = 2, Z = 2 });
+        for (int i = 0; i < 5; i++)
+        {
+            starB.Objects.Add(new PlacedObject { Kind = ProjectNames.SecretKind, X = 1, Y = 2, Z = 1 });
+        }
+
+        starB.Objects.Add(new PlacedObject { Kind = ProjectNames.SecretSpotKind, X = 2, Y = 2, Z = 2 });
+        Check(report, "two complete sections pass the preflight", 0,
+            ModExporter.Preflight(starProject).Count(i => i.Contains("red coins") || i.Contains("secrets")));
+        (List<Dictionary<int, int>> areaActs, List<string> areaNames) =
+            LevelObjects.LevelStarSlots(starZone, new List<string>());
+        int aRedstar = starZone.Areas[0].Objects.FindIndex(o => o.Kind == "redstar");
+        int aSecret = starZone.Areas[0].Objects.FindIndex(o => o.Kind == ProjectNames.SecretSpotKind);
+        int bRedstar = starB.Objects.FindIndex(o => o.Kind == "redstar");
+        int bSecret = starB.Objects.FindIndex(o => o.Kind == ProjectNames.SecretSpotKind);
+        Check(report, "each section has its own red-coin star in the parent slots", "0:0/0:1/1:2/1:3",
+            $"0:{areaActs[0][aRedstar]}/0:{areaActs[0][aSecret]}/1:{areaActs[1][bRedstar]}/1:{areaActs[1][bSecret]}");
+        Check(report, "the parent star names keep one red-coin and one secret star per section",
+            "8 RED COINS|5 SECRETS|8 RED COINS|5 SECRETS",
+            string.Join("|", areaNames.Take(4)));
+        Check(report, "a star name lookup selects the right section", "2/8 RED COINS",
+            LevelObjects.StarNameTarget(starZone, 1, bRedstar) is { } target
+                ? $"{target.Slot}/{target.DefaultName}" : "none");
+        starZone.StarNames = new List<string> { "", "", "Cave Star" };
+        Check(report, "a custom name belongs to the object of its section", "Cave Star/0",
+            $"{LevelObjects.StarCustomNames(starZone, 1).GetValueOrDefault(bRedstar)}/" +
+            $"{LevelObjects.StarCustomNames(starZone, 0).Count}");
+        starZone.ActiveArea = 1;
+        Check(report, "the active section sees its own star acts", "2",
+            $"{LevelObjects.ZoneStarSlots(starZone).Acts[bRedstar]}");
+
+        // ---- two sections exported as two real areas ----------------------
+        string twoOut = Path.Combine(Path.GetTempPath(),
+            "mcintosm64-two-areas-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var twoProject = Project.CreateEmpty();
+            twoProject.Name = "two_areas";
+            Zone twoHub = twoProject.CurrentZone;
+            twoHub.Name = "Hub";
+            twoHub.Areas[0].Name = "Hall";
+            twoHub.AttachStructure(Floor(), Array.Empty<byte>(), "hub.schem");
+            twoHub.Objects.Add(new PlacedObject { Kind = "spawn", X = 1.5, Y = 2, Z = 1.5 });
+            ZoneArea hubVault = twoProject.AddArea("Vault");
+            hubVault.AttachStructure(Floor(), Array.Empty<byte>(), "vault.schem");
+            hubVault.Objects.Add(new PlacedObject
+            {
+                Kind = ProjectNames.BlueCoinTrueKind, X = 1.5, Y = 2.5, Z = 1.5,
+            });
+            hubVault.Objects.Add(new PlacedObject
+            {
+                Kind = "teleporter", X = 2.5, Y = 2, Z = 2.5, Target = 1, TargetArea = 1,
+            });
+            twoHub.EntryArea = 1;
+
+            Zone twoCourse = twoProject.AddZone("Course");
+            twoCourse.Kind = ZoneKind.Level;
+            twoCourse.Areas[0].Name = "Main";
+            twoCourse.AttachStructure(Floor(), Array.Empty<byte>(), "main.schem");
+            twoCourse.Objects.Add(new PlacedObject { Kind = "spawn", X = 1.5, Y = 2, Z = 1.5 });
+            for (int i = 0; i < 8; i++)
+            {
+                twoCourse.Objects.Add(new PlacedObject
+                {
+                    Kind = "redcoin", X = 0.5 + (i % 3), Y = 2, Z = 0.5 + (i / 3),
+                });
+            }
+
+            twoCourse.Objects.Add(new PlacedObject { Kind = "redstar", X = 2.5, Y = 2, Z = 2.5 });
+            for (int i = 0; i < 5; i++)
+            {
+                twoCourse.Objects.Add(new PlacedObject
+                {
+                    Kind = ProjectNames.SecretKind, X = 0.5 + (i % 3), Y = 2, Z = 0.5 + (i / 3),
+                });
+            }
+
+            twoCourse.Objects.Add(new PlacedObject
+            {
+                Kind = ProjectNames.SecretSpotKind, X = 3.5, Y = 2, Z = 3.5,
+            });
+            twoCourse.Objects.Add(new PlacedObject
+            {
+                Kind = "teleporter", X = 2.5, Y = 2, Z = 2.5, Target = 1, TargetArea = 1,
+            });
+            hubVault.Skybox = 5;
+            twoHub.Areas[0].Skybox = 0;
+            twoCourse.Areas[0].Skybox = 9;
+            ZoneArea twoCave = twoProject.AddArea("Cave");
+            twoCave.AttachStructure(Floor(), Array.Empty<byte>(), "cave.schem");
+            twoCave.Skybox = 7;
+            twoCave.Objects.Add(new PlacedObject { Kind = "spawn", X = 3.5, Y = 2, Z = 3.5 });
+            twoCave.Objects.Add(new PlacedObject
+            {
+                Kind = ProjectNames.BlueCoinTrueKind, X = 1.5, Y = 2.5, Z = 1.5,
+            });
+            for (int i = 0; i < 8; i++)
+            {
+                twoCave.Objects.Add(new PlacedObject
+                {
+                    Kind = "redcoin", X = 0.5 + (i % 3), Y = 2, Z = 0.5 + (i / 3),
+                });
+            }
+
+            twoCave.Objects.Add(new PlacedObject { Kind = "redstar", X = 2.5, Y = 2, Z = 2.5 });
+            for (int i = 0; i < 5; i++)
+            {
+                twoCave.Objects.Add(new PlacedObject
+                {
+                    Kind = ProjectNames.SecretKind, X = 0.5 + (i % 3), Y = 2, Z = 0.5 + (i / 3),
+                });
+            }
+
+            twoCave.Objects.Add(new PlacedObject
+            {
+                Kind = ProjectNames.SecretSpotKind, X = 3.5, Y = 2, Z = 3.5,
+            });
+            twoCave.Objects.Add(new PlacedObject
+            {
+                Kind = "teleporter", X = 2.5, Y = 2, Z = 2.5, Target = 0, TargetArea = 0,
+            });
+            twoCourse.EntryArea = 1;
+            Check(report, "the two-section project passes the preflight", 0,
+                ModExporter.Preflight(twoProject).Count);
+
+            ExportReport twoExport = ModExporter.Export(twoProject, twoOut);
+            string twoMod = twoExport.ModDir;
+            string bobDir = Path.Combine(twoMod, "levels", "bob");
+            string hubDir = Path.Combine(twoMod, "levels", "castle_grounds");
+            Check(report, "the two sections write their own area folders", true,
+                File.Exists(Path.Combine(bobDir, "areas", "1", "geo.inc.c"))
+                && File.Exists(Path.Combine(bobDir, "areas", "2", "geo.inc.c"))
+                && File.Exists(Path.Combine(bobDir, "areas", "2", "collision.inc.c"))
+                && File.Exists(Path.Combine(bobDir, "areas", "2", "macro.inc.c")));
+            string bobScript = File.ReadAllText(Path.Combine(bobDir, "script.c"));
+            string hubScript = File.ReadAllText(Path.Combine(hubDir, "script.c"));
+            Check(report, "the level script declares two areas with their spawns", true,
+                bobScript.Contains("AREA(1, bob_area_1),") && bobScript.Contains("AREA(2, bob_area_2),")
+                && bobScript.Contains("MARIO_POS(1,") && bobScript.Contains("MARIO_POS(2,"));
+            Check(report, "a warp to another section of the same level targets its area", true,
+                bobScript.Contains("WARP_NODE(0x10, LEVEL_BOB, 0x02, 0x0A,"));
+            Check(report, "a course returns to the hub section that holds its teleporter", true,
+                bobScript.Contains("WARP_NODE(0xF1, LEVEL_CASTLE_GROUNDS, 0x02, 0x81,")
+                && bobScript.Contains("WARP_NODE(0xF0, LEVEL_CASTLE_GROUNDS, 0x02, 0x81,"));
+            Check(report, "the hub entry node lives in the hub second area", true,
+                hubScript.Contains("AREA(2, castle_grounds_area_2),")
+                && hubScript.Contains("WARP_NODE(0x81, LEVEL_CASTLE_GROUNDS, 0x02, 0x0A,"));
+            Check(report, "the level geo lists both areas", true,
+                File.ReadAllText(Path.Combine(bobDir, "geo.c")).Contains("areas/2/geo.inc.c")
+                && File.ReadAllText(Path.Combine(bobDir, "header.h")).Contains("bob_area_2_collision")
+                && File.ReadAllText(Path.Combine(bobDir, "leveldata.c"))
+                    .Contains("levels/bob/areas/2/collision.inc.c"));
+            string bobModel = File.ReadAllText(Path.Combine(bobDir, "model.inc.c"));
+            Check(report, "the model gives the second section unique mesh names", true,
+                bobModel.Contains("bob_a2_"));
+
+            string twoLua = File.ReadAllText(Path.Combine(twoMod, "main.lua"));
+            Check(report, "the Lua zone table lists every section", true,
+                twoLua.Contains("[1] = { name = \"hall\"")
+                && twoLua.Contains("[2] = { name = \"vault\"")
+                && twoLua.Contains("[1] = { name = \"main\"")
+                && twoLua.Contains("[2] = { name = \"cave\""));
+            Check(report, "the Lua keeps the entry section of each level", true,
+                twoLua.Contains("entry_area = 2,")
+                && twoLua.Contains("local ENTRY_AREA = ZONES[1] and ZONES[1].entry_area or 1")
+                && twoLua.Contains("gLevelValues.exitCastleArea = ENTRY_AREA"));
+            int blueStart = twoLua.IndexOf("local BLUECOINS = {", StringComparison.Ordinal);
+            int blueEnd = blueStart < 0 ? -1 : twoLua.IndexOf("\n}", blueStart, StringComparison.Ordinal);
+            string blueTable = blueStart >= 0 && blueEnd > blueStart
+                ? twoLua.Substring(blueStart, blueEnd - blueStart) : "";
+            Check(report, "the Lua object tables are indexed by level and area", true,
+                blueTable.Contains("zi = 1, ai = 2,") && blueTable.Contains("zi = 2, ai = 2,"));
+            Check(report, "the Lua hooks read the current area", true,
+                twoLua.Contains("zone_at(np.currLevelNum, np.currAreaIndex or 1)")
+                && twoLua.Contains("spawn_zone_extras(zi, ai)")
+                && twoLua.Contains("apply_boss_star_positions(zi, ai)")
+                && twoLua.Contains("w.ai or 1) == ai"));
+            Check(report, "the Lua teleporter decodes the target area", true,
+                twoLua.Contains("local targetArea = ((o.oBehParams >> 1) & 0x3F) + 1")
+                && twoLua.Contains("enter_zone(target, targetArea)")
+                && twoLua.Contains("return warp_to_level(target, area or 1, 1) == true"));
+            Check(report, "the Lua warp command accepts a section", true,
+                File.ReadAllText(Path.Combine(twoMod, "commands.txt"))
+                    .Contains("/two_areas-warp course main"));
+            Check(report, "each section exports its own engine sky", true,
+                File.ReadAllText(Path.Combine(hubDir, "areas", "1", "geo.inc.c"))
+                    .Contains("GEO_BACKGROUND(BACKGROUND_OCEAN_SKY, geo_skybox_main)")
+                && File.ReadAllText(Path.Combine(hubDir, "areas", "2", "geo.inc.c"))
+                    .Contains("GEO_BACKGROUND(BACKGROUND_DESERT, geo_skybox_main)")
+                && File.ReadAllText(Path.Combine(bobDir, "areas", "1", "geo.inc.c"))
+                    .Contains("GEO_BACKGROUND(BACKGROUND_PURPLE_SKY, geo_skybox_main)")
+                && File.ReadAllText(Path.Combine(bobDir, "areas", "2", "geo.inc.c"))
+                    .Contains("GEO_BACKGROUND(BACKGROUND_GREEN_SKY, geo_skybox_main)"));
+            Check(report, "the Lua zone table and hook carry the skybox per section", true,
+                twoLua.Contains("skybox = 0, death_y") && twoLua.Contains("skybox = 5, death_y")
+                && twoLua.Contains("skybox = 9, death_y") && twoLua.Contains("skybox = 7, death_y")
+                && twoLua.Contains("set_override_skybox(area.skybox)"));
+        }
+        finally
+        {
+            try { Directory.Delete(twoOut, true); } catch (IOException) { }
+        }
+
+        // ---- Lua section index and new-level area warp encoding -----------
+        var synthDest = new Zone { Name = "newworld", Kind = ZoneKind.Level };
+        synthDest.AttachStructure(Floor(), Array.Empty<byte>(), "newworld.schem");
+        ZoneArea synthSecond = synthDest.AddArea("Second");
+        synthSecond.AttachStructure(Floor(), Array.Empty<byte>(), "second.schem");
+        synthSecond.Objects.Add(new PlacedObject
+        {
+            Kind = ProjectNames.BlueCoinTrueKind, X = 1.5, Y = 2.5, Z = 1.5,
+        });
+        synthDest.EntryArea = 1;
+        var synthHub = new Zone { Name = "hub", Kind = ZoneKind.Hub };
+        synthHub.AttachStructure(Floor(), Array.Empty<byte>(), "synthhub.schem");
+        var synthProject = Project.CreateEmpty();
+        synthProject.Name = "lua_sections";
+        var synthAreas = new List<AreaPlanEntry>
+        {
+            new(0, synthDest.Areas[0], new List<Chunk>(), new Vec3d(0, 0, 0), 100,
+                new Dictionary<int, int>(), 10, 200, 10, 0, -100),
+            new(1, synthDest.Areas[1], new List<Chunk>(), new Vec3d(0, 0, 0), 100,
+                new Dictionary<int, int>(), 20, 200, 20, 0, -100),
+        };
+        var synthPlan = new List<LevelPlanEntry>
+        {
+            new(0, synthHub,
+                new List<AreaPlanEntry>
+                {
+                    new(0, synthHub.CurrentArea, new List<Chunk>(), new Vec3d(0, 0, 0), 100,
+                        new Dictionary<int, int>(), 10, 200, 10, 0, -100),
+                },
+                100, 0, Enumerable.Range(1, 6).Select(i => $"STAR {i}").ToList(),
+                "castle_grounds", "LEVEL_CASTLE_GROUNDS"),
+            new(1, synthDest, synthAreas, 100, 0,
+                Enumerable.Range(1, 6).Select(i => $"STAR {i}").ToList(), "new_level", ""),
+        };
+        string synthLua = LuaWriter.Mod(synthProject, "lua_sections", synthPlan, 0, 0, 80, 200);
+        Check(report, "a new level lists its sections and entry area in Lua", true,
+            synthLua.Contains("[2] = { name = \"second\"")
+            && synthLua.Contains("entry_area = 2,"));
+        int synthBlue = synthLua.IndexOf("local BLUECOINS = {", StringComparison.Ordinal);
+        Check(report, "a blue coin of the second section carries its area", true,
+            synthBlue >= 0 && synthLua.IndexOf("zi = 2, ai = 2,", synthBlue, StringComparison.Ordinal) > synthBlue);
+        var synthWarp = new WarpInfo(0, 0, 0, 1, "MODEL_NONE", false, false, "0", 0, 0, null, 2);
+        string synthScript = LevelCExporter.EmitLevelScriptAreas(
+            "newsrc",
+            new[] { new AreaScriptData(1, (0, 0, 0, 0), new[] { synthWarp }, Array.Empty<LevelObject>()) },
+            selfLevel: "0");
+        Check(report, "a Lua warp to the second area encodes the area bits", true,
+            synthScript.Contains("OBJECT(MODEL_NONE, 0, 0, 0, 0, 0, 0, (1 << 16) | 2, id_bhvZoneWarp)"));
     }
 
     /// <summary>Painted bounding box of one frame (background pixels excluded).</summary>

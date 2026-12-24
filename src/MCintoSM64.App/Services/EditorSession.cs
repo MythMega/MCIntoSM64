@@ -8,6 +8,15 @@ using MCintoSM64.Core.Structures;
 
 namespace MCintoSM64.App.Services;
 
+/// <summary>What to do when a structure is imported while a section is loaded.</summary>
+public enum ImportChoice
+{
+    Cancel,
+    ReplaceArea,
+    NewArea,
+    NewZone,
+}
+
 /// <summary>
 /// Editor state: the open project, the mesh of the active zone, its textures
 /// and the preview framing. Kept out of the window so the CLI and the tests
@@ -123,10 +132,11 @@ public sealed class EditorSession
         result.Restore(zone);
         SelectedObject = -1;
         InvalidateMesh();
+        string areaName = zone.CurrentArea.Name;
         Status = result.Structure is not null
-            ? $"{verb} : structure et {result.Objects.Count} objet(s) dans {result.Zone}"
-            : $"{verb} : {result.Objects.Count} objet(s) dans {result.Zone}";
-        Log.Info($"history: {verb} {result.Zone} objects={result.Objects.Count} " +
+            ? $"{verb} : structure et {result.Objects.Count} objet(s) dans {result.Zone}/{areaName}"
+            : $"{verb} : {result.Objects.Count} objet(s) dans {result.Zone}/{areaName}";
+        Log.Info($"history: {verb} {result.Zone}/{areaName} objects={result.Objects.Count} " +
             $"structure={result.Structure is not null}");
         NotifyChanged();
         return true;
@@ -349,26 +359,53 @@ public sealed class EditorSession
         NotifyChanged(false);
     }
 
-    public void ImportStructure(string path, bool asNewZone)
+    public bool ImportStructure(string path, ImportChoice choice)
+    {
+        if (choice == ImportChoice.Cancel)
+        {
+            Status = "import abandonné";
+            Log.Info("structure import cancelled: " + path);
+            return false;
+        }
+
+        return ImportStructure(path, asNewZone: choice == ImportChoice.NewZone,
+            asNewArea: choice == ImportChoice.NewArea);
+    }
+
+    public void ImportStructure(string path, bool asNewZone) =>
+        ImportStructure(path, asNewZone, asNewArea: false);
+
+    private bool ImportStructure(string path, bool asNewZone, bool asNewArea)
     {
         string fullPath = Path.GetFullPath(path);
         // remember the chosen folder before parsing: a failed import must keep
         // the picked folder (same rule as the Python app)
         Folders.Set("structure", Path.GetDirectoryName(fullPath) ?? "");
         Structure structure = StructureReader.Read(fullPath);
-        if (asNewZone && Project.CurrentZone.HasStructure)
+        if (asNewZone)
         {
             Project.AddZone();
+        }
+        else if (asNewArea)
+        {
+            if (Project.CurrentZone.Areas.Count >= Zone.MaxAreas)
+            {
+                Status = $"ce niveau a déjà {Zone.MaxAreas} sections (maximum SM64)";
+                return false;
+            }
+
+            Project.AddArea();
         }
 
         Zone zone = Project.CurrentZone;
         zone.AttachStructure(structure, File.ReadAllBytes(fullPath), Path.GetFileName(fullPath), Project);
         Project.DedupeZoneNames();
         InvalidateMesh();
-        Status = $"{zone.Name}: {structure.Size.X}×{structure.Size.Y}×{structure.Size.Z}, {structure.CellCount} blocs"
+        Status = $"{zone.DisplayName}: {structure.Size.X}×{structure.Size.Y}×{structure.Size.Z}, {structure.CellCount} blocs"
             + (structure.Markers.Count > 0 ? $", {structure.Markers.Count} objets de marqueurs" : "");
         Log.Info($"structure imported: {fullPath} cells={structure.CellCount} markers={structure.Markers.Count}");
         NotifyChanged();
+        return true;
     }
 
     public void InvalidateMesh()
@@ -559,9 +596,16 @@ public sealed class EditorSession
         foreach (PlacedObject obj in Project.CurrentZone.Objects)
         {
             ObjectStyle.Style style = ObjectStyle.For(obj.Kind);
-            string label = ProjectNames.IsWarp(obj.Kind) && obj.Target >= 0
-                ? (obj.Target + 1).ToString()
-                : style.Label;
+            string label = style.Label;
+            if (ProjectNames.IsWarp(obj.Kind) && obj.Target >= 0)
+            {
+                label = (obj.Target + 1).ToString();
+                if (obj.Target < Project.Zones.Count
+                    && Project.Zones[obj.Target].Areas.Count > 1)
+                {
+                    label += "." + (obj.TargetArea + 1).ToString();
+                }
+            }
             markers.Add(new PreviewMarker(obj.X, obj.Y, obj.Z, label, style.Colour, style.Radius, null, obj.Kind));
         }
 
@@ -613,14 +657,129 @@ public sealed class EditorSession
         NotifyChanged(false);
     }
 
+    public void SelectArea(int zoneIndex, int areaIndex)
+    {
+        if (zoneIndex < 0 || zoneIndex >= Project.Zones.Count)
+        {
+            return;
+        }
+
+        Zone zone = Project.Zones[zoneIndex];
+        if (areaIndex < 0 || areaIndex >= zone.Areas.Count)
+        {
+            return;
+        }
+
+        Project.ActiveZone = zoneIndex;
+        zone.ActiveArea = areaIndex;
+        SelectedObject = -1;
+        InvalidateMesh();
+        NotifyChanged(false);
+    }
+
+    public void AddArea()
+    {
+        Project.AddArea();
+        SelectedObject = -1;
+        InvalidateMesh();
+        NotifyChanged();
+    }
+
+    public bool RemoveArea()
+    {
+        Zone zone = Project.CurrentZone;
+        int zoneIndex = Project.ActiveZone;
+        string zoneName = zone.Name;
+        bool removed = Project.RemoveArea();
+        if (removed)
+        {
+            History.DropForSectionChange(zoneName, zoneIndex);
+            SelectedObject = -1;
+            InvalidateMesh();
+            NotifyChanged();
+        }
+
+        return removed;
+    }
+
+    public bool MoveArea(int delta)
+    {
+        Zone zone = Project.CurrentZone;
+        int zoneIndex = Project.ActiveZone;
+        string zoneName = zone.Name;
+        bool moved = Project.MoveArea(zoneIndex, zone.ActiveArea, delta);
+        if (moved)
+        {
+            History.DropForSectionChange(zoneName, zoneIndex);
+            InvalidateMesh();
+            NotifyChanged();
+        }
+
+        return moved;
+    }
+
+    public void SetEntryArea(int areaIndex)
+    {
+        Zone zone = Project.CurrentZone;
+        if (areaIndex < 0 || areaIndex >= zone.Areas.Count)
+        {
+            return;
+        }
+
+        Project.SetEntryArea(areaIndex);
+        NotifyChanged();
+    }
+
+    /// <summary>
+    /// Move the active section under another level (the « Parent » picker of
+    /// the Section tab). The moved section becomes the active section there.
+    /// </summary>
+    public bool ChangeAreaParent(int zoneIndex)
+    {
+        if (zoneIndex < 0 || zoneIndex >= Project.Zones.Count)
+        {
+            return false;
+        }
+
+        Zone source = Project.CurrentZone;
+        if (zoneIndex == Project.ActiveZone)
+        {
+            return false;
+        }
+
+        Zone target = Project.Zones[zoneIndex];
+        if (target.Areas.Count >= Zone.MaxAreas)
+        {
+            Status = $"ce niveau a déjà {Zone.MaxAreas} sections (maximum SM64)";
+            return false;
+        }
+
+        int sourceIndex = Project.ActiveZone;
+        string sourceName = source.Name;
+        ZoneArea? moved = Project.MoveAreaToZone(sourceIndex, source.ActiveArea, zoneIndex);
+        if (moved is null)
+        {
+            Status = "déplacement de la section impossible";
+            return false;
+        }
+
+        // the old level no longer has this section at its old index
+        History.DropForSectionChange(sourceName, sourceIndex);
+        SelectedObject = -1;
+        InvalidateMesh();
+        Status = $"section « {moved.Name} » rattachée à {target.Name} (section {target.ActiveArea + 1})";
+        Log.Info($"section moved: {source.Name} -> {target.Name}/{moved.Name}");
+        NotifyChanged();
+        return true;
+    }
+
     public ExportReport ExportMod(string outputDir)
     {
         // keep the chosen export folder even if the export itself fails
         Folders.Set("export", outputDir);
         Project.AssetsDir = AssetsDir;
         SaveProjectInModFolder(outputDir);
-        CoinGroundSettings coinGround = new(
-            Folders.GroundBlueCoins, Folders.GroundRedCoins, Folders.GroundYellowCoins);
+        CoinGroundSettings coinGround = CoinGroundSettings.FromFolders(Folders);
         ExportReport report = ModExporter.Export(Project, outputDir, coinGround: coinGround);
         Status = $"export : {report.Files.Count} fichiers dans {report.ModDir}";
         Log.Info($"export: {report.ModDir} files={report.Files.Count} warnings={report.Warnings.Count}");

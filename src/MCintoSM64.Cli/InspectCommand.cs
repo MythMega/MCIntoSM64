@@ -1,3 +1,4 @@
+using MCintoSM64.Core.App;
 using MCintoSM64.Core.Blocks;
 using MCintoSM64.Core.Export;
 using MCintoSM64.Core.Models;
@@ -62,7 +63,8 @@ internal static class InspectCommand
             Directory.Delete(outDir, true);
         }
 
-        ExportReport report = ModExporter.Export(project, outDir);
+        ExportReport report = ModExporter.Export(
+            project, outDir, coinGround: CoinGroundSettings.FromFolders(Folders.Load()));
         Console.WriteLine($"export: {report.Files.Count} fichiers, {report.Warnings.Count} avertissements");
         foreach (string warning in report.Warnings.Take(40))
         {

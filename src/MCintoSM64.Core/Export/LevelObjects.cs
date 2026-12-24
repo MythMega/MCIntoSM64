@@ -5,24 +5,26 @@ using MCintoSM64.Core.Models;
 namespace MCintoSM64.Core.Export;
 
 /// <summary>A sign of the PANELS Lua table (level units, N64 yaw).</summary>
-public sealed record SignPanel(int ZoneIndex, double X, double Y, double Z, int Yaw, int Dialog, string Text);
+public sealed record SignPanel(
+    int ZoneIndex, double X, double Y, double Z, int Yaw, int Dialog, string Text, int Area = 1);
 
 /// <summary>An always-visible blue coin of the BLUECOINS Lua table.</summary>
-public sealed record TrueBlueCoin(int ZoneIndex, double X, double Y, double Z);
+public sealed record TrueBlueCoin(int ZoneIndex, double X, double Y, double Z, int Area = 1);
 
 /// <summary>A torch flame of the TORCHES Lua table.</summary>
-public sealed record TorchFlame(int ZoneIndex, double X, double Y, double Z, string Model, double Scale);
+public sealed record TorchFlame(
+    int ZoneIndex, double X, double Y, double Z, string Model, double Scale, int Area = 1);
 
 /// <summary>A poundable post of the STAKES Lua table (level units).</summary>
-public sealed record Stake(int ZoneIndex, double X, double Y, double Z);
+public sealed record Stake(int ZoneIndex, double X, double Y, double Z, int Area = 1);
 
 /// <summary>One pad of a secret teleporter pair (level units).</summary>
 public sealed record SecretPad(
     int ZoneIndex, double X, double Y, double Z, string Channel,
-    double TargetX, double TargetY, double TargetZ, bool Particles);
+    double TargetX, double TargetY, double TargetZ, bool Particles, int Area = 1);
 
 /// <summary>One classic teleporter that asked for sparkles (level units).</summary>
-public sealed record TeleportSpot(int ZoneIndex, double X, double Y, double Z);
+public sealed record TeleportSpot(int ZoneIndex, double X, double Y, double Z, int Area = 1);
 
 /// <summary>
 /// Behaviour tables and level-object placement, ported from
@@ -354,7 +356,7 @@ public static class LevelObjects
     // star slots
     // ---------------------------------------------------------------------
 
-    public static (int? ValidRedstar, int RedCoins, int Redstars) RedstarPlan(Zone zone)
+    public static (int? ValidRedstar, int RedCoins, int Redstars) RedstarPlan(IZoneData zone)
     {
         int redCoins = zone.Objects.Count(o => o.Kind == "redcoin");
         List<int> redstars = zone.Objects
@@ -366,25 +368,29 @@ public static class LevelObjects
         return (valid, redCoins, redstars.Count);
     }
 
-    public static bool AutoRedstar(Zone zone) =>
+    public static bool AutoRedstar(IZoneData zone) =>
         zone.Objects.Any(o => o.Kind == "redcoin") && !zone.Objects.Any(o => o.Kind == "redstar");
 
-    public static int SecretCount(Zone zone) => zone.Objects.Count(o => o.Kind == ProjectNames.SecretKind);
+    public static int SecretCount(IZoneData zone) => zone.Objects.Count(o => o.Kind == ProjectNames.SecretKind);
 
-    public static PlacedObject? SecretSpot(Zone zone) =>
+    public static PlacedObject? SecretSpot(IZoneData zone) =>
         zone.Objects.FirstOrDefault(o => o.Kind == ProjectNames.SecretSpotKind);
 
-    public static bool AutoSecretstar(Zone zone) =>
+    public static bool AutoSecretstar(IZoneData zone) =>
         SecretCount(zone) > 0 && SecretSpot(zone) is null;
 
-    public static PlacedObject? RedstarSpot(Zone zone) =>
+    public static PlacedObject? RedstarSpot(IZoneData zone) =>
         zone.Objects.FirstOrDefault(o => o.Kind == ProjectNames.RedstarSpotKind);
 
     /// <summary>Star source key: <c>o&lt;index&gt;</c>, <c>-1</c> red coin, <c>-2</c> secrets.</summary>
     public static string StarSourceKey(int index) => index >= 0 ? "o" + index : index.ToString();
 
-    /// <summary>Every star source of a zone, in its natural (editor) order.</summary>
-    public static List<(string Key, string Kind, int Index)> StarSources(Zone zone)
+    /// <summary>Key of a star source in the parent level: section 0 keeps the old key.</summary>
+    public static string AreaSourceKey(int areaIndex, string key) =>
+        areaIndex == 0 ? key : $"a{areaIndex}:{key}";
+
+    /// <summary>Every star source of one section, in its natural (editor) order.</summary>
+    public static List<(string Key, string Kind, int Index)> StarSources(IZoneData zone)
     {
         var sources = new List<(string Key, string Kind, int Index)>();
         for (int i = 0; i < zone.Objects.Count; i++)
@@ -417,10 +423,32 @@ public static class LevelObjects
         return sources;
     }
 
-    /// <summary>Every star source in the order of <see cref="Zone.StarOrder"/>.</summary>
-    private static List<(string Key, string Kind, int Index)> OrderedStarSources(Zone zone)
+    /// <summary>One star source of the parent level, with its section.</summary>
+    public sealed record LevelStarSource(int AreaIndex, int AreaNumber, string AreaName, int Index, string Kind, string Key);
+
+    private static string SectionLabel(Zone zone, int areaIndex) =>
+        zone.Areas.Count <= 1
+            ? $"zone {zone.Name}"
+            : $"zone {zone.Name} section '{zone.Areas[areaIndex].Name}'";
+
+    /// <summary>
+    /// Every star source of a level, section after section, in the order of
+    /// <see cref="Zone.StarOrder"/>. A key of a later section is written
+    /// <c>a&lt;section&gt;:&lt;base key&gt;</c>; an old key without a prefix
+    /// belongs to the first section.
+    /// </summary>
+    public static List<LevelStarSource> LevelStarSources(Zone zone)
     {
-        List<(string Key, string Kind, int Index)> ordered = StarSources(zone);
+        var ordered = new List<LevelStarSource>();
+        for (int ai = 0; ai < zone.Areas.Count; ai++)
+        {
+            ZoneArea area = zone.Areas[ai];
+            foreach ((string key, string kind, int index) in StarSources(area))
+            {
+                ordered.Add(new LevelStarSource(ai, ai + 1, area.Name, index, kind, AreaSourceKey(ai, key)));
+            }
+        }
+
         if (zone.StarOrder.Count > 0)
         {
             var rank = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -437,14 +465,18 @@ public static class LevelObjects
         return ordered;
     }
 
-    /// <summary>(act of every star source, names of the six pause-menu slots).</summary>
-    public static (Dictionary<int, int> Acts, List<string> Names) ZoneStarSlots(
-        Zone zone, List<string>? warnings = null) => ComputeStarSlots(zone, true, warnings);
+    /// <summary>
+    /// Star slots of a whole level: one dictionary per section (keyed by its
+    /// object index, plus -1 auto red-coin star and -2 auto five-secret star),
+    /// and the six pause-menu names.
+    /// </summary>
+    public static (List<Dictionary<int, int>> AreaActs, List<string> Names) LevelStarSlots(
+        Zone zone, List<string>? warnings = null) => ComputeLevelStarSlots(zone, true, warnings);
 
-    private static (Dictionary<int, int> Acts, List<string> Names) ComputeStarSlots(
+    private static (List<Dictionary<int, int>> AreaActs, List<string> Names) ComputeLevelStarSlots(
         Zone zone, bool useCustomNames, List<string>? warnings)
     {
-        var acts = new Dictionary<int, int>();
+        var actsByArea = zone.Areas.Select(_ => new Dictionary<int, int>()).ToList();
         var names = Enumerable.Range(1, MaxStarSlots).Select(i => $"STAR {i}").ToList();
         if (useCustomNames)
         {
@@ -458,29 +490,37 @@ public static class LevelObjects
             }
         }
 
-        (int? validRedstar, int redCoins, int redstarCount) = RedstarPlan(zone);
-        List<(string Key, string Kind, int Index)> ordered = OrderedStarSources(zone);
-        List<(int Index, string Kind)> sources = ordered.Select(s => (s.Index, s.Kind)).ToList();
+        List<LevelStarSource> sources = LevelStarSources(zone);
         if (sources.Count > MaxStarSlots)
         {
-            Warn(warnings, $"zone {zone.Name}: {sources.Count} star sources, only {MaxStarSlots} " +
-                           "course star slots exist (extra stars share a slot)");
+            Warn(warnings, zone.Areas.Count <= 1
+                ? $"zone {zone.Name}: {sources.Count} star sources, only {MaxStarSlots} " +
+                  "course star slots exist (extra stars share a slot)"
+                : $"zone {zone.Name}: {sources.Count} star sources over all sections, only {MaxStarSlots} " +
+                  "course star slots exist (extra stars share a slot)");
         }
 
-        if (redstarCount > 1 && redCoins > 0)
+        for (int ai = 0; ai < zone.Areas.Count; ai++)
         {
-            Warn(warnings, $"zone {zone.Name}: {redstarCount} red-coin stars, only the first one counts");
-        }
-        else if (redstarCount > 0 && redCoins == 0)
-        {
-            Warn(warnings, $"zone {zone.Name}: red-coin star without red coins (exported as static stars)");
+            ZoneArea area = zone.Areas[ai];
+            (_, int redCoins, int redstarCount) = RedstarPlan(area);
+            if (redstarCount > 1 && redCoins > 0)
+            {
+                Warn(warnings, $"{SectionLabel(zone, ai)}: {redstarCount} red-coin stars, only the first one counts");
+            }
+            else if (redstarCount > 0 && redCoins == 0)
+            {
+                Warn(warnings, $"{SectionLabel(zone, ai)}: red-coin star without red coins (exported as static stars)");
+            }
         }
 
         int slot = 0;
-        foreach ((int index, string kind) in sources)
+        var areaRedstar = zone.Areas.Select(area => RedstarPlan(area)).ToList();
+        var areaRedCoins = areaRedstar.Select(plan => plan.RedCoins).ToList();
+        foreach (LevelStarSource source in sources)
         {
             int act = slot % MaxStarSlots;
-            acts[index] = act;
+            actsByArea[source.AreaIndex][source.Index] = act;
             string custom = useCustomNames && act < zone.StarNames.Count
                 ? (zone.StarNames[act] ?? "").Trim()
                 : "";
@@ -488,19 +528,20 @@ public static class LevelObjects
             {
                 names[act] = custom[..Math.Min(custom.Length, 24)];
             }
-            else if (kind == "starbox")
+            else if (source.Kind == "starbox")
             {
                 names[act] = "STAR BOX";
             }
-            else if (kind == "redstar" && (index == validRedstar || index == -1))
+            else if (source.Kind == "redstar"
+                     && (source.Index == areaRedstar[source.AreaIndex].ValidRedstar || source.Index == -1))
             {
-                names[act] = $"{redCoins} RED COINS";
+                names[act] = $"{areaRedCoins[source.AreaIndex]} RED COINS";
             }
-            else if (kind is ProjectNames.SecretSpotKind or "secretstar")
+            else if (source.Kind is ProjectNames.SecretSpotKind or "secretstar")
             {
                 names[act] = "5 SECRETS";
             }
-            else if (BossStarNames.TryGetValue(kind, out string? bossName))
+            else if (BossStarNames.TryGetValue(source.Kind, out string? bossName))
             {
                 names[act] = bossName;
             }
@@ -512,52 +553,76 @@ public static class LevelObjects
             slot++;
         }
 
-        if (sources.Count <= MaxStarSlots && acts.Values.Distinct().Count() != sources.Count)
+        if (sources.Count <= MaxStarSlots)
         {
-            throw new InvalidOperationException(
-                $"zone {zone.Name}: two star sources received the same id");
+            var used = new HashSet<int>();
+            foreach (Dictionary<int, int> acts in actsByArea)
+            {
+                used.UnionWith(acts.Values);
+            }
+
+            if (used.Count != sources.Count)
+            {
+                throw new InvalidOperationException(
+                    $"zone {zone.Name}: two star sources received the same id");
+            }
         }
 
-        return (acts, names);
+        return (actsByArea, names);
     }
 
-    /// <summary>
-    /// Star slot and default name of the star owned by one zone object: a
-    /// star, a star box, a boss, the red-coin star spot (its object or the
-    /// automatic red-coin star) or the secret star spot. Null for an object
-    /// that owns no star.
-    /// </summary>
-    /// <summary>Star source index of one object: itself, or the red-coin star of a spot.</summary>
-    private static int? StarSourceIndex(
-        Zone zone, int objectIndex, List<(string Key, string Kind, int Index)> ordered)
+    /// <summary>Acts of the active section (kept for the single-section tests and callers).</summary>
+    public static (Dictionary<int, int> Acts, List<string> Names) ZoneStarSlots(
+        Zone zone, List<string>? warnings = null)
     {
-        if (zone.Objects[objectIndex].Kind != ProjectNames.RedstarSpotKind)
+        (List<Dictionary<int, int>> acts, List<string> names) = LevelStarSlots(zone, warnings);
+        int active = Math.Clamp(zone.ActiveArea, 0, acts.Count - 1);
+        return (acts[active], names);
+    }
+
+    /// <summary>Star source index of one object in one section: itself, or the red-coin star of a spot.</summary>
+    private static int? AreaStarSourceIndex(IZoneData area, int objectIndex)
+    {
+        List<(string Key, string Kind, int Index)> sources = StarSources(area);
+        if (area.Objects[objectIndex].Kind != ProjectNames.RedstarSpotKind)
         {
-            return ordered.Any(source => source.Index == objectIndex) ? objectIndex : null;
+            return sources.Any(source => source.Index == objectIndex) ? objectIndex : null;
         }
 
-        (int? validRedstar, _, _) = RedstarPlan(zone);
-        int redstar = validRedstar is int valid
-            ? ordered.FindIndex(source => source.Index == valid)
-            : ordered.FindIndex(source => source.Kind == "redstar");
-        return redstar < 0 ? null : ordered[redstar].Index;
+        (int? validRedstar, _, _) = RedstarPlan(area);
+        if (validRedstar is int valid && sources.Any(source => source.Index == valid))
+        {
+            return valid;
+        }
+
+        return sources.FindIndex(source => source.Kind == "redstar") is int auto and >= 0
+            ? -1
+            : null;
     }
 
-    public static (int Slot, string DefaultName)? StarNameTarget(Zone zone, int objectIndex)
+    public static (int Slot, string DefaultName)? StarNameTarget(Zone zone, int objectIndex) =>
+        StarNameTarget(zone, zone.ActiveArea, objectIndex);
+
+    public static (int Slot, string DefaultName)? StarNameTarget(Zone zone, int areaIndex, int objectIndex)
     {
-        if (objectIndex < 0 || objectIndex >= zone.Objects.Count)
+        if (areaIndex < 0 || areaIndex >= zone.Areas.Count)
         {
             return null;
         }
 
-        List<(string Key, string Kind, int Index)> ordered = OrderedStarSources(zone);
-        if (StarSourceIndex(zone, objectIndex, ordered) is not int sourceIndex)
+        ZoneArea area = zone.Areas[areaIndex];
+        if (objectIndex < 0 || objectIndex >= area.Objects.Count)
         {
             return null;
         }
 
-        (Dictionary<int, int> acts, List<string> defaults) = ComputeStarSlots(zone, false, null);
-        if (!acts.TryGetValue(sourceIndex, out int slot))
+        if (AreaStarSourceIndex(area, objectIndex) is not int sourceIndex)
+        {
+            return null;
+        }
+
+        (List<Dictionary<int, int>> acts, List<string> defaults) = ComputeLevelStarSlots(zone, false, null);
+        if (!acts[areaIndex].TryGetValue(sourceIndex, out int slot))
         {
             return null;
         }
@@ -567,40 +632,31 @@ public static class LevelObjects
 
     /// <summary>
     /// Custom star name of every object that owns a named star, keyed by
-    /// object index. Objects with the default name or no star are left out.
+    /// object index, for one section (the active one by default).
     /// </summary>
-    public static Dictionary<int, string> StarCustomNames(Zone zone)
+    public static Dictionary<int, string> StarCustomNames(Zone zone) =>
+        StarCustomNames(zone, zone.ActiveArea);
+
+    public static Dictionary<int, string> StarCustomNames(Zone zone, int areaIndex)
     {
         var names = new Dictionary<int, string>();
-        if (zone.StarNames.Count == 0)
+        if (zone.StarNames.Count == 0 || areaIndex < 0 || areaIndex >= zone.Areas.Count)
         {
             return names;
         }
 
-        List<(string Key, string Kind, int Index)> ordered = OrderedStarSources(zone);
-        if (ordered.Count == 0)
+        ZoneArea area = zone.Areas[areaIndex];
+        (List<Dictionary<int, int>> actsByArea, _) = ComputeLevelStarSlots(zone, false, null);
+        Dictionary<int, int> acts = actsByArea[areaIndex];
+        if (acts.Count == 0)
         {
             return names;
         }
 
-        (Dictionary<int, int> acts, _) = ComputeStarSlots(zone, false, null);
         var slots = new Dictionary<int, int>();
-        foreach (var source in ordered)
+        for (int i = 0; i < area.Objects.Count; i++)
         {
-            if (source.Index >= 0 && acts.TryGetValue(source.Index, out int slot))
-            {
-                slots[source.Index] = slot;
-            }
-        }
-
-        for (int i = 0; i < zone.Objects.Count; i++)
-        {
-            if (zone.Objects[i].Kind != ProjectNames.RedstarSpotKind)
-            {
-                continue;
-            }
-
-            if (StarSourceIndex(zone, i, ordered) is int source && acts.TryGetValue(source, out int slot))
+            if (AreaStarSourceIndex(area, i) is int source && acts.TryGetValue(source, out int slot))
             {
                 slots[i] = slot;
             }
@@ -618,7 +674,7 @@ public static class LevelObjects
         return names;
     }
 
-    /// <summary>Custom name of the star owned by one object, empty when unset or no star.</summary>
+    /// <summary>Custom name of the star owned by one active-section object, empty when unset or no star.</summary>
     public static string StarCustomName(Zone zone, int objectIndex) =>
         objectIndex >= 0 && objectIndex < zone.Objects.Count
             && StarCustomNames(zone).TryGetValue(objectIndex, out string? name)
@@ -631,7 +687,7 @@ public static class LevelObjects
 
     /// <summary>Level-script objects of a zone, in level-local coordinates.</summary>
     public static List<LevelObject> ZoneContentObjects(
-        Zone zone,
+        IZoneData zone,
         double scale,
         Vec3d centre,
         IReadOnlyDictionary<int, int> acts,
@@ -648,7 +704,7 @@ public static class LevelObjects
             PlacedObject obj = zone.Objects[i];
             if (obj.Kind is "coinline" or "coincircle")
             {
-                entries.AddRange(CompositeCoins(zone, obj).Select(coin => (i, coin)));
+                entries.AddRange(CompositeCoins(zone, obj, grounder).Select(coin => (i, coin)));
                 continue;
             }
 
@@ -667,7 +723,7 @@ public static class LevelObjects
             else if (obj.Kind is not ("spawn" or "teleporter" or ProjectNames.WarpPipeKind
                      or ProjectNames.RedstarSpotKind or ProjectNames.SecretSpotKind))
             {
-                Warn(warnings, $"zone {zone.Name}: unknown object kind '{obj.Kind}' skipped");
+                Warn(warnings, $"zone {zone.DisplayName}: unknown object kind '{obj.Kind}' skipped");
             }
         }
 
@@ -771,7 +827,7 @@ public static class LevelObjects
                     ? o.Y
                     : grounder.GroundY("redcoin", o.X, o.Y, o.Z));
                 cz = coins.Average(o => o.Z);
-                Warn(warnings, $"zone {zone.Name}: implicit red-coin star placed in the middle of " +
+                Warn(warnings, $"zone {zone.DisplayName}: implicit red-coin star placed in the middle of " +
                                $"{coins.Count} red coins");
             }
 
@@ -804,7 +860,7 @@ public static class LevelObjects
                 cy = secrets.Average(o => o.Y);
                 cz = secrets.Average(o => o.Z);
                 secretIndex = -2;
-                Warn(warnings, $"zone {zone.Name}: implicit five-secret star placed in the middle of " +
+                Warn(warnings, $"zone {zone.DisplayName}: implicit five-secret star placed in the middle of " +
                                $"{secrets.Count} secret triggers");
             }
 
@@ -823,7 +879,7 @@ public static class LevelObjects
         int hiddenBlueCoins = zone.Objects.Count(o => o.Kind == "bluecoin");
         if (hiddenBlueCoins > 0 && !zone.Objects.Any(o => o.Kind == "blueswitch"))
         {
-            Warn(warnings, $"zone {zone.Name}: {hiddenBlueCoins} switch blue coins without a blue coin switch");
+            Warn(warnings, $"zone {zone.DisplayName}: {hiddenBlueCoins} switch blue coins without a blue coin switch");
         }
 
         return output;
@@ -843,7 +899,7 @@ public static class LevelObjects
 
     /// <summary>Sign of one zone, ready for the PANELS table.</summary>
     public static List<SignPanel> SignPanels(
-        Zone zone, int zoneIndex, double scale, Vec3d centre, ref int panelNo)
+        IZoneData zone, int zoneIndex, double scale, Vec3d centre, ref int panelNo, int areaNumber = 1)
     {
         var panels = new List<SignPanel>();
         foreach (PlacedObject obj in zone.Objects)
@@ -858,7 +914,7 @@ public static class LevelObjects
             double py = FloorNear(zone.Structure, obj.X, obj.Z, obj.Y) ?? obj.Y;
             (double x, double y, double z) = LevelPointF(obj.X, py, obj.Z, scale, centre);
             int yaw = Sm64Angle(obj.Facing);
-            panels.Add(new SignPanel(zoneIndex, x, y, z, yaw, panelNo, SignDialogText(obj.Pages)));
+            panels.Add(new SignPanel(zoneIndex, x, y, z, yaw, panelNo, SignDialogText(obj.Pages), areaNumber));
         }
 
         return panels;
@@ -866,7 +922,7 @@ public static class LevelObjects
 
     /// <summary>Always-visible blue coins of one zone (one coin worth 5), Lua spawned.</summary>
     public static List<TrueBlueCoin> TrueBlueCoins(
-        Zone zone, int zoneIndex, double scale, Vec3d centre, CoinGrounder? grounder = null)
+        IZoneData zone, int zoneIndex, double scale, Vec3d centre, CoinGrounder? grounder = null, int areaNumber = 1)
     {
         var coins = new List<TrueBlueCoin>();
         foreach (PlacedObject obj in zone.Objects)
@@ -880,7 +936,7 @@ public static class LevelObjects
                 ? obj.Y
                 : grounder.GroundY(obj.Kind, obj.X, obj.Y, obj.Z);
             (double x, double y, double z) = LevelPointF(obj.X, py + 0.75, obj.Z, scale, centre);
-            coins.Add(new TrueBlueCoin(zoneIndex, x, y, z));
+            coins.Add(new TrueBlueCoin(zoneIndex, x, y, z, areaNumber));
         }
 
         return coins;
@@ -899,7 +955,7 @@ public static class LevelObjects
     /// and need the tube in the level collision. When null, every pipe gets
     /// the tube (standalone use and tests).</param>
     public static List<Face> SolidColliders(
-        Zone zone, double scale = 150, Vec3d centre = default,
+        IZoneData zone, double scale = 150, Vec3d centre = default,
         IReadOnlySet<PlacedObject>? luaPipes = null)
     {
         var faces = new List<Face>();
@@ -1032,7 +1088,7 @@ public static class LevelObjects
     /// automatically under a unique export-time channel.
     /// </summary>
     public static List<SecretPad> SecretTeleports(
-        Zone zone, int zoneIndex, double scale, Vec3d centre, List<string>? warnings = null)
+        IZoneData zone, int zoneIndex, double scale, Vec3d centre, List<string>? warnings = null, int areaNumber = 1)
     {
         var pads = new List<SecretPad>();
         List<PlacedObject> secretObjects = zone.Objects
@@ -1046,7 +1102,7 @@ public static class LevelObjects
                 ? first
                 : UniqueSecretChannel(first, second);
             AddSecretPair(pads, zone, zoneIndex, scale, centre,
-                secretObjects[0], secretObjects[1], channel);
+                secretObjects[0], secretObjects[1], channel, areaNumber);
             return pads;
         }
 
@@ -1070,26 +1126,26 @@ public static class LevelObjects
             List<PlacedObject> list = groups[channel];
             if (channel.Length == 0)
             {
-                Warn(warnings, $"zone {zone.Name}: {list.Count} secret teleporter(s) with no channel were skipped");
+                Warn(warnings, $"zone {zone.DisplayName}: {list.Count} secret teleporter(s) with no channel were skipped");
                 continue;
             }
 
             if (list.Count != 2)
             {
-                Warn(warnings, $"zone {zone.Name}: secret teleporter channel '{channel}' has " +
+                Warn(warnings, $"zone {zone.DisplayName}: secret teleporter channel '{channel}' has " +
                                $"{list.Count} pads, exactly two are needed (skipped)");
                 continue;
             }
 
-            AddSecretPair(pads, zone, zoneIndex, scale, centre, list[0], list[1], channel);
+            AddSecretPair(pads, zone, zoneIndex, scale, centre, list[0], list[1], channel, areaNumber);
         }
 
         return pads;
     }
 
     private static void AddSecretPair(
-        List<SecretPad> pads, Zone zone, int zoneIndex, double scale, Vec3d centre,
-        PlacedObject first, PlacedObject second, string channel)
+        List<SecretPad> pads, IZoneData zone, int zoneIndex, double scale, Vec3d centre,
+        PlacedObject first, PlacedObject second, string channel, int areaNumber = 1)
     {
         (double x0, double y0, double z0) = LevelPointF(
             first.X, FloorNear(zone.Structure, first.X, first.Z, first.Y) ?? first.Y,
@@ -1098,8 +1154,8 @@ public static class LevelObjects
             second.X, FloorNear(zone.Structure, second.X, second.Z, second.Y) ?? second.Y,
             second.Z, scale, centre);
         // each pad keeps its own switch, like the Paramètres tab shows
-        pads.Add(new SecretPad(zoneIndex, x0, y0, z0, channel, x1, y1, z1, first.Particles));
-        pads.Add(new SecretPad(zoneIndex, x1, y1, z1, channel, x0, y0, z0, second.Particles));
+        pads.Add(new SecretPad(zoneIndex, x0, y0, z0, channel, x1, y1, z1, first.Particles, areaNumber));
+        pads.Add(new SecretPad(zoneIndex, x1, y1, z1, channel, x0, y0, z0, second.Particles, areaNumber));
     }
 
     /// <summary>First free channel name among <c>auto</c>, <c>auto2</c>, ...</summary>
@@ -1120,7 +1176,7 @@ public static class LevelObjects
 
     /// <summary>Classic teleporters whose Paramètres tab asked for sparkles.</summary>
     public static List<TeleportSpot> TeleportSpots(
-        Zone zone, int zoneIndex, double scale, Vec3d centre)
+        IZoneData zone, int zoneIndex, double scale, Vec3d centre, int areaNumber = 1)
     {
         var spots = new List<TeleportSpot>();
         foreach (PlacedObject obj in zone.Objects)
@@ -1134,14 +1190,14 @@ public static class LevelObjects
             // must share it, not hang below the ring
             double py = (FloorNear(zone.Structure, obj.X, obj.Z, obj.Y) ?? obj.Y) + MarkerHeight;
             (double x, double y, double z) = LevelPointF(obj.X, py, obj.Z, scale, centre);
-            spots.Add(new TeleportSpot(zoneIndex, x, y, z));
+            spots.Add(new TeleportSpot(zoneIndex, x, y, z, areaNumber));
         }
 
         return spots;
     }
 
     /// <summary>Poundable stakes of one zone, standing on the floor under the marker.</summary>
-    public static List<Stake> Stakes(Zone zone, int zoneIndex, double scale, Vec3d centre)
+    public static List<Stake> Stakes(IZoneData zone, int zoneIndex, double scale, Vec3d centre, int areaNumber = 1)
     {
         var stakes = new List<Stake>();
         foreach (PlacedObject obj in zone.Objects)
@@ -1153,7 +1209,7 @@ public static class LevelObjects
 
             double py = FloorNear(zone.Structure, obj.X, obj.Z, obj.Y) ?? obj.Y;
             (double x, double y, double z) = LevelPointF(obj.X, py, obj.Z, scale, centre);
-            stakes.Add(new Stake(zoneIndex, x, y, z));
+            stakes.Add(new Stake(zoneIndex, x, y, z, areaNumber));
         }
 
         return stakes;
@@ -1161,7 +1217,7 @@ public static class LevelObjects
 
     /// <summary>Flame actor for every torch block: the mesh alone cannot animate.</summary>
     public static List<TorchFlame> Torches(
-        Zone zone, Project project, int zoneIndex, double scale, Vec3d centre)
+        IZoneData zone, Project project, int zoneIndex, double scale, Vec3d centre, int areaNumber = 1)
     {
         var flames = new List<TorchFlame>();
         foreach (KeyValuePair<(int X, int Y, int Z), Cell> entry in TorchCells(zone, project))
@@ -1182,14 +1238,14 @@ public static class LevelObjects
             // the reference keeps the fractional level units here
             (double x, double y, double z) = LevelPointF(
                 entry.Key.X + 0.5 + ox, entry.Key.Y + oy, entry.Key.Z + 0.5 + oz, scale, centre);
-            flames.Add(new TorchFlame(zoneIndex, x, y, z, model, factor));
+            flames.Add(new TorchFlame(zoneIndex, x, y, z, model, factor, areaNumber));
         }
 
         return flames;
     }
 
     /// <summary>Torch voxels of a zone, in the reference's y/z/x order.</summary>
-    private static List<KeyValuePair<(int X, int Y, int Z), Cell>> TorchCells(Zone zone, Project project)
+    private static List<KeyValuePair<(int X, int Y, int Z), Cell>> TorchCells(IZoneData zone, Project project)
     {
         var found = new List<KeyValuePair<(int X, int Y, int Z), Cell>>();
         if (zone.Structure is null)
@@ -1333,8 +1389,12 @@ public static class LevelObjects
         return lines;
     }
 
-    /// <summary>Real yellow coins of a coin line or a coin circle.</summary>
-    public static List<PlacedObject> CompositeCoins(Zone zone, PlacedObject obj)
+    /// <summary>
+    /// Real yellow coins of a coin line or a coin circle. When yellow coin
+    /// grounding is on, a generated coin whose start point is inside water
+    /// keeps the placed height: in-water coins are not moved.
+    /// </summary>
+    public static List<PlacedObject> CompositeCoins(IZoneData zone, PlacedObject obj, CoinGrounder? grounder = null)
     {
         int count = obj.Kind == "coinline" ? 5 : obj.Kind == "coincircle" ? 8 : 0;
         if (count == 0)
@@ -1363,10 +1423,13 @@ public static class LevelObjects
         }
 
         var coins = new List<PlacedObject>();
+        bool keepInWater = grounder is not null && grounder.Applies("coin");
         foreach ((double ox, double oz) in offsets)
         {
             double x = obj.X + ox, z = obj.Z + oz;
-            double y = FloorNear(zone.Structure, x, z, obj.Y) ?? obj.Y;
+            double y = keepInWater && grounder!.InWater(x, obj.Y, z)
+                ? obj.Y
+                : FloorNear(zone.Structure, x, z, obj.Y) ?? obj.Y;
             coins.Add(new PlacedObject { Kind = "coin", X = x, Y = y, Z = z });
         }
 
@@ -1546,7 +1609,7 @@ public static class LevelObjects
     }
 
     /// <summary>Models of box contents, sign posts and torches, which Lua spawns later.</summary>
-    public static List<string> ExtraModels(Zone zone, Project project)
+    public static List<string> ExtraModels(IZoneData zone, Project project)
     {
         var extra = new List<string>();
         if (zone.Objects.Any(o => o.Kind == ProjectNames.BlueCoinTrueKind))
@@ -1602,57 +1665,140 @@ public static class LevelObjects
         var issues = new List<string>();
         foreach (Zone zone in zones)
         {
-            int coins = zone.Objects.Count(o => o.Kind == "redcoin");
-            if (coins > 0)
+            if (zone.Areas.Count > Zone.MaxAreas)
             {
-                var details = new List<string>();
-                if (coins < 8)
-                {
-                    details.Add($"{coins} red coins (8 needed for the star)");
-                }
+                issues.Add($"zone {zone.Name}: {zone.Areas.Count} sections, only {Zone.MaxAreas} " +
+                           "areas fit in one SM64 level");
+            }
 
-                if (!zone.Objects.Any(o => o.Kind is "redstar" or ProjectNames.RedstarSpotKind))
+            bool multi = zone.Areas.Count > 1;
+            if (multi && zone.HasAnyStructure)
+            {
+                foreach (ZoneArea empty in zone.Areas.Where(area => !area.HasStructure))
                 {
-                    details.Add("no red-coin star and no appearance spot");
-                }
-
-                if (details.Count > 0)
-                {
-                    issues.Add($"zone {zone.Name}: red coins: " + string.Join("; ", details));
+                    issues.Add($"zone {zone.Name}: section '{empty.Name}' is empty (ignored by the export)");
                 }
             }
 
-            int secrets = SecretCount(zone);
-            bool hasSecretSpot = SecretSpot(zone) is not null;
-            if (secrets > 0 || hasSecretSpot)
+            // Red coins, the red-coin star and the five secrets live in one
+            // SM64 area at a time: each section is checked on its own, so a
+            // level can hold one complete red-coin star per section.
+            for (int ai = 0; ai < zone.Areas.Count; ai++)
             {
-                var details = new List<string>();
-                if (secrets > 0 && secrets != 5)
+                ZoneArea area = zone.Areas[ai];
+                string label = multi ? $"zone {zone.Name} section '{area.Name}'" : $"zone {zone.Name}";
+                int coins = area.Objects.Count(o => o.Kind == "redcoin");
+                if (coins > 0)
                 {
-                    details.Add($"{secrets} secret triggers (5 needed)");
+                    var details = new List<string>();
+                    if (coins != 8)
+                    {
+                        details.Add(coins < 8
+                            ? $"{coins} red coins (8 needed for the star)"
+                            : $"{coins} red coins (only 8 fit the red-coin star)");
+                    }
+
+                    if (!area.Objects.Any(o => o.Kind is "redstar" or ProjectNames.RedstarSpotKind))
+                    {
+                        details.Add("no red-coin star and no appearance spot");
+                    }
+
+                    if (details.Count > 0)
+                    {
+                        issues.Add($"{label}: red coins: " + string.Join("; ", details));
+                    }
                 }
 
-                if (secrets > 0 && !hasSecretSpot)
+                int secrets = SecretCount(area);
+                bool hasSecretSpot = SecretSpot(area) is not null;
+                if (secrets > 0 || hasSecretSpot)
                 {
-                    details.Add("no secret star receptacle");
-                }
+                    var details = new List<string>();
+                    if (secrets > 0 && secrets != 5)
+                    {
+                        details.Add($"{secrets} secret triggers (5 needed)");
+                    }
 
-                if (hasSecretSpot && secrets == 0)
-                {
-                    details.Add("secret receptacle without triggers");
-                }
+                    if (secrets > 0 && !hasSecretSpot)
+                    {
+                        details.Add("no secret star receptacle");
+                    }
 
-                if (details.Count > 0)
-                {
-                    issues.Add($"zone {zone.Name}: five secrets: " + string.Join("; ", details));
+                    if (hasSecretSpot && secrets == 0)
+                    {
+                        details.Add("secret receptacle without triggers");
+                    }
+
+                    if (details.Count > 0)
+                    {
+                        issues.Add($"{label}: five secrets: " + string.Join("; ", details));
+                    }
                 }
             }
 
-            int sources = StarSources(zone).Count;
+            int sources = LevelStarSources(zone).Count;
             if (sources > MaxStarSlots)
             {
-                issues.Add($"zone {zone.Name}: {sources} star sources, only {MaxStarSlots} " +
-                           "course star slots exist");
+                issues.Add($"zone {zone.Name}: {sources} star sources" +
+                           (multi ? " over all sections" : "") +
+                           $", only {MaxStarSlots} course star slots exist");
+            }
+        }
+
+        return issues;
+    }
+
+    /// <summary>Preflight with teleporter destination checks across sections.</summary>
+    public static List<string> Preflight(Project project)
+    {
+        List<string> issues = Preflight(project.Zones.Where(zone => zone.HasAnyStructure));
+        foreach (Zone zone in project.Zones.Where(zone => zone.HasAnyStructure))
+        {
+            if (zone.EntryArea < 0 || zone.EntryArea >= zone.Areas.Count
+                || !zone.Areas[zone.EntryArea].HasStructure)
+            {
+                issues.Add($"zone {zone.Name}: the entry section has no structure");
+            }
+
+            foreach (ZoneArea area in zone.Areas)
+            {
+                string label = $"zone {zone.Name}/{area.Name}";
+                for (int oi = 0; oi < area.Objects.Count; oi++)
+                {
+                    PlacedObject obj = area.Objects[oi];
+                    if (!ProjectNames.IsWarp(obj.Kind) || obj.Target < 0)
+                    {
+                        continue;
+                    }
+
+                    if (obj.Target >= project.Zones.Count)
+                    {
+                        issues.Add($"{label}: {obj.Kind} destination zone {obj.Target + 1} does not exist");
+                        continue;
+                    }
+
+                    Zone target = project.Zones[obj.Target];
+                    if (!target.HasAnyStructure)
+                    {
+                        issues.Add($"{label}: {obj.Kind} destination '{target.Name}' has no structure");
+                        continue;
+                    }
+
+                    if (ReferenceEquals(target, zone) && obj.TargetArea == zone.Areas.IndexOf(area))
+                    {
+                        issues.Add($"{label}: {obj.Kind} points at its own section and is skipped");
+                        continue;
+                    }
+
+                    if (obj.TargetArea < 0 || obj.TargetArea >= target.Areas.Count)
+                    {
+                        issues.Add($"{label}: {obj.Kind} destination '{target.Name}' has no section {obj.TargetArea + 1}");
+                    }
+                    else if (!target.Areas[obj.TargetArea].HasStructure)
+                    {
+                        issues.Add($"{label}: {obj.Kind} destination '{target.Name}/{target.Areas[obj.TargetArea].Name}' has no structure");
+                    }
+                }
             }
         }
 

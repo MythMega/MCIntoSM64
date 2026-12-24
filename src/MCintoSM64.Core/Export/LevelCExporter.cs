@@ -217,7 +217,16 @@ public static partial class LevelCExporter
         return ((int)(colour.R * k), (int)(colour.G * k), (int)(colour.B * k));
     }
 
-    /// <summary>model.inc.c of a level: every chunk as its own pair of display lists.</summary>
+    /// <summary>One texture slot of a level: a PNG name and the section tints it uses.</summary>
+    public sealed record LevelTextureSlot(string Name, BlockTints Tints);
+
+    private static readonly IReadOnlyDictionary<string, (byte R, byte G, byte B)> NoColours =
+        new Dictionary<string, (byte R, byte G, byte B)>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// model.inc.c of a level: every chunk as its own pair of display lists.
+    /// One shared colour table and one slot per texture name (old callers).
+    /// </summary>
     public static string EmitLevelModel(
         string lvl,
         IReadOnlyList<Chunk> chunks,
@@ -228,25 +237,62 @@ public static partial class LevelCExporter
         int texSize,
         IReadOnlyDictionary<string, int> texSizes)
     {
+        List<string> names = chunks.SelectMany(c => c.Faces).Where(f => f.Layer != "hidden")
+            .Select(f => f.Tex).Distinct(StringComparer.Ordinal)
+            .OrderBy(t => t, StringComparer.Ordinal).ToList();
+        var slots = names.Select(name => new LevelTextureSlot(name, BlockTints.Default)).ToList();
+        return EmitLevelModelCore(
+            lvl, chunks, scale, centre, textures, texSize, texSizes, slots,
+            chunkSlots: null, _ => colours);
+    }
+
+    /// <summary>
+    /// model.inc.c with one texture slot per (texture, section colour) used
+    /// by the level: each section reads its own PNGs, and the flat vertex
+    /// colours follow the section too.
+    /// </summary>
+    public static string EmitLevelModel(
+        string lvl,
+        IReadOnlyList<Chunk> chunks,
+        double scale,
+        Vec3d centre,
+        bool textures,
+        int texSize,
+        IReadOnlyDictionary<string, int> texSizes,
+        IReadOnlyList<LevelTextureSlot> textureSlots,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, int>> chunkSlots,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, (byte R, byte G, byte B)>> chunkColours) =>
+        EmitLevelModelCore(
+            lvl, chunks, scale, centre, textures, texSize, texSizes, textureSlots,
+            chunkSlots, chunk => chunkColours.GetValueOrDefault(chunk.Name) ?? NoColours);
+
+    private static string EmitLevelModelCore(
+        string lvl,
+        IReadOnlyList<Chunk> chunks,
+        double scale,
+        Vec3d centre,
+        bool textures,
+        int texSize,
+        IReadOnlyDictionary<string, int> texSizes,
+        IReadOnlyList<LevelTextureSlot> textureSlots,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, int>>? chunkSlots,
+        Func<Chunk, IReadOnlyDictionary<string, (byte R, byte G, byte B)>> coloursForChunk)
+    {
         var outText = new StringBuilder(1 << 16);
         outText.Append(Header);
         outText.Append("#include \"pc/rom_assets.h\"\n\n");
 
-        var visible = chunks.SelectMany(c => c.Faces).Where(f => f.Layer != "hidden").ToList();
-        List<string> texList = visible.Select(f => f.Tex).Distinct(StringComparer.Ordinal)
-            .OrderBy(t => t, StringComparer.Ordinal).ToList();
-        var texIndex = new Dictionary<string, int>(StringComparer.Ordinal);
-        for (int i = 0; i < texList.Count; i++)
+        var slotByName = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < textureSlots.Count; i++)
         {
-            texIndex[texList[i]] = i;
+            slotByName.TryAdd(textureSlots[i].Name, i);
         }
 
         if (textures)
         {
-            for (int i = 0; i < texList.Count; i++)
+            for (int i = 0; i < textureSlots.Count; i++)
             {
-                int size = texSizes.GetValueOrDefault(texList[i], texSize);
-                _ = size;                outText.Append("static const Texture ").Append(lvl).Append("_tex_").Append(i)
+                outText.Append("static const Texture ").Append(lvl).Append("_tex_").Append(i)
                     .Append("[] = {\n#include \"levels/").Append(lvl).Append("/tex_")
                     .Append(i.ToString("D2", CultureInfo.InvariantCulture))
                     .Append(".rgba16.inc.c\"\n};\n\n");
@@ -258,6 +304,23 @@ public static partial class LevelCExporter
         foreach (Chunk chunk in chunks)
         {
             string mesh = lvl + "_" + chunk.Name;
+            IReadOnlyDictionary<string, int>? slotsForChunk = chunkSlots?.GetValueOrDefault(chunk.Name);
+            IReadOnlyDictionary<string, (byte R, byte G, byte B)> colours = coloursForChunk(chunk);
+            int SlotOf(string tex)
+            {
+                if (chunkSlots is null)
+                {
+                    return slotByName.GetValueOrDefault(tex, 0);
+                }
+
+                if (slotsForChunk is null || !slotsForChunk.TryGetValue(tex, out int slot))
+                {
+                    throw new InvalidOperationException(
+                        $"no texture slot for '{tex}' in chunk '{chunk.Name}'");
+                }
+
+                return slot;
+            }
             foreach ((string tag, FacePass pass, _, _) in PassesTable)
             {
                 List<Face> faces = chunk.Faces.Where(f => Pass(f, textures) == pass).ToList();
@@ -272,7 +335,7 @@ public static partial class LevelCExporter
                     foreach (var group in faces.GroupBy(f => f.Tex, StringComparer.Ordinal)
                                  .OrderBy(g => g.Key, StringComparer.Ordinal))
                     {
-                        groups.Add((texIndex.GetValueOrDefault(group.Key), group.Key, group.ToList()));
+                        groups.Add((SlotOf(group.Key), group.Key, group.ToList()));
                     }
                 }
                 else
@@ -359,7 +422,7 @@ public static partial class LevelCExporter
         // ---- shared materials ---------------------------------------------
         foreach (var (pass, tag, ti) in materials)
         {
-            string texName = textures && ti < texList.Count ? texList[ti] : "";
+            string texName = textures && ti < textureSlots.Count ? textureSlots[ti].Name : "";
             int size = texSizes.GetValueOrDefault(texName, texSize);
             int ls = ((size * 2) + 7) >> 3;
             int mask = (int)Math.Log2(size);
@@ -493,10 +556,25 @@ public static partial class LevelCExporter
                     .Append("[] = {\n");
                 if (textures)
                 {
+                    IReadOnlyDictionary<string, int>? meshSlots = chunkSlots?.GetValueOrDefault(chunk.Name);
                     foreach (string tex in faces.Select(f => f.Tex).Distinct(StringComparer.Ordinal)
                                  .OrderBy(t => t, StringComparer.Ordinal))
                     {
-                        int ti = texIndex[tex];
+                        int ti;
+                        if (chunkSlots is null)
+                        {
+                            ti = slotByName.GetValueOrDefault(tex, 0);
+                        }
+                        else if (meshSlots is not null && meshSlots.TryGetValue(tex, out int slot))
+                        {
+                            ti = slot;
+                        }
+                        else
+                        {
+                            throw new InvalidOperationException(
+                                $"no texture slot for '{tex}' in chunk '{chunk.Name}'");
+                        }
+
                         int count = faces.Count(f => f.Tex == tex);
                         outText.Append("\tgsSPDisplayList(").Append(lvl).Append("_mat_").Append(tag)
                             .Append('_').Append(ti).Append("),\n");
@@ -533,14 +611,16 @@ public static partial class LevelCExporter
         return outText.ToString();
     }
 
-    /// <summary>areas/1/geo.inc.c: display each chunk under a translation node.</summary>
-    public static string EmitLevelGeo(string lvl, IReadOnlyList<ChunkInfo> infos, SkyboxBackground background)
+    /// <summary>areas/&lt;n&gt;/geo.inc.c: display each chunk under a translation node.</summary>
+    public static string EmitLevelGeo(
+        string lvl, IReadOnlyList<ChunkInfo> infos, SkyboxBackground background, int area = 1)
     {
+        string areaId = $"{lvl}_area_{area}";
         var outText = new StringBuilder(1024);
         outText.Append(Header);
         // The custom pointer list lives in model.inc.c; DynOS resolves the
         // symbol when it links the level, exactly like space_skybox.c.
-        outText.Append("const GeoLayout ").Append(lvl).Append("_area_1_geo[] = {\n");
+        outText.Append("const GeoLayout ").Append(areaId).Append("_geo[] = {\n");
         outText.Append("\tGEO_NODE_START(),\n");
         outText.Append("\tGEO_OPEN_NODE(),\n");
         foreach (ChunkInfo info in infos)
@@ -585,7 +665,7 @@ public static partial class LevelCExporter
         outText.Append("\t\tGEO_DISPLAY_LIST(LAYER_TRANSPARENT, ").Append(lvl).Append("_revert_transparent),\n");
         outText.Append("\tGEO_CLOSE_NODE(),\n\tGEO_RETURN(),\n};\n\n");
 
-        outText.Append("const GeoLayout ").Append(lvl).Append("_area_1[] = {\n");
+        outText.Append("const GeoLayout ").Append(areaId).Append("[] = {\n");
         outText.Append("\tGEO_NODE_SCREEN_AREA(10, SCREEN_WIDTH/2, SCREEN_HEIGHT/2, "
                        + "SCREEN_WIDTH/2, SCREEN_HEIGHT/2),\n");
         outText.Append("\tGEO_OPEN_NODE(),\n");
@@ -610,7 +690,7 @@ public static partial class LevelCExporter
         outText.Append("\t\t\t\tGEO_CAMERA(CAMERA_MODE_8_DIRECTIONS, 0, 0, 0, 0, -100, 0, "
                        + "geo_camera_main),\n");
         outText.Append("\t\t\t\tGEO_OPEN_NODE(),\n");
-        outText.Append("\t\t\t\t\tGEO_BRANCH(1, ").Append(lvl).Append("_area_1_geo),\n");
+        outText.Append("\t\t\t\t\tGEO_BRANCH(1, ").Append(areaId).Append("_geo),\n");
         outText.Append("\t\t\t\t\tGEO_RENDER_OBJ(),\n");
         outText.Append("\t\t\t\t\tGEO_ASM(ENVFX_MODE_NONE, geo_envfx_main),\n");
         outText.Append("\t\t\t\tGEO_CLOSE_NODE(),\n");
@@ -656,26 +736,20 @@ public static partial class LevelCExporter
         return outText.ToString();
     }
 
-    /// <summary>areas/1/collision.inc.c in level-local coordinates.</summary>
+    /// <summary>areas/&lt;n&gt;/collision.inc.c in level-local coordinates.</summary>
     public static string EmitLevelCollision(
         string lvl,
         IReadOnlyList<Face> faces,
         double scale,
         Vec3d centre,
         string surface = "SURFACE_DEFAULT",
-        IReadOnlyList<WaterBox>? waterBoxes = null) =>
-        EmitCollision(lvl + "_area_1", faces, scale, centre, surface, waterBoxes);
+        IReadOnlyList<WaterBox>? waterBoxes = null,
+        int area = 1) =>
+        EmitCollision($"{lvl}_area_{area}", faces, scale, centre, surface, waterBoxes);
 
     /// <summary>
-    /// script.c: the level entry, its area, its spawn warp and its objects.
-    /// <paramref name="selfLevel"/> is the script's own level number and
-    /// <paramref name="hubLevel"/> the death/exit destination. Both are engine
-    /// constants for option B/C (replaced vanilla levels); <c>0</c> is used for
-    /// a new level whose number is only known at runtime. A replaced course
-    /// points its death and star exits at <paramref name="hubEntryNode"/>, the
-    /// hub spawn in front of that course's teleporter; the hub itself and new
-    /// levels keep node <c>0x0A</c>. <paramref name="hubEntries"/> adds those
-    /// per-course spawn markers to the hub script only.
+    /// script.c for a single-area level (kept for the old callers and tests).
+    /// The full multi-area writer is <see cref="EmitLevelScriptAreas"/>.
     /// </summary>
     public static string EmitLevelScript(
         string lvl,
@@ -689,11 +763,30 @@ public static partial class LevelCExporter
         string hubLevel = "0",
         int course = 0,
         int hubEntryNode = 0x0A,
-        IReadOnlyList<HubEntry>? hubEntries = null)
+        IReadOnlyList<HubEntry>? hubEntries = null) =>
+        EmitLevelScriptAreas(
+            lvl,
+            new[] { new AreaScriptData(1, spawn, warps, objects, hubEntryNode, 1, hubEntries) },
+            markerModel, collision, loads, selfLevel, hubLevel, course);
+
+    /// <summary>
+    /// script.c: one AREA block per section of the level, each with its own
+    /// entry node, spawn, collision, macro objects, warps and death/star exit.
+    /// 0xF0 is WARP_NODE_STAR_EXIT and 0xF1 is the death / Exit level node;
+    /// both go to the hub, at the area and node stored in the area data.
+    /// </summary>
+    public static string EmitLevelScriptAreas(
+        string lvl,
+        IReadOnlyList<AreaScriptData> areas,
+        string markerModel = "MODEL_BLUE_COIN",
+        bool collision = true,
+        IReadOnlyList<(string Model, string Geo)>? loads = null,
+        string selfLevel = "0",
+        string hubLevel = "0",
+        int course = 0)
     {
         loads ??= Array.Empty<(string, string)>();
-        hubEntries ??= Array.Empty<HubEntry>();
-        var outText = new StringBuilder(2048);
+        var outText = new StringBuilder(4096);
         outText.Append(Header);
         outText.Append("#include \"levels/").Append(lvl).Append("/header.h\"\n");
         outText.Append("#include \"course_table.h\"\n\n");
@@ -724,135 +817,179 @@ public static partial class LevelCExporter
             outText.Append("\tLOAD_MODEL_FROM_GEO(").Append(model).Append(", ").Append(geo).Append("),\n");
         }
 
-        outText.Append("\tAREA(1, ").Append(lvl).Append("_area_1),\n");
-        // 0x0A is the entry node: the engine uses it to spawn Mario, and
-        // DynOS_Warp_ToLevel reads it for a new level.
-        outText.Append("\t\tWARP_NODE(0x0A, ").Append(selfLevel)
-            .Append(", 0x01, 0x0A, WARP_NO_CHECKPOINT),\n");
-        // 0xF0 is WARP_NODE_STAR_EXIT (WARP_OP_STAR_EXIT); 0xF1 is the death
-        // and Exit level node. In option B both go to the hub, like the
-        // vanilla scripts go back to the castle. A new level (selfLevel 0)
-        // still gets a constant hub destination, so its death works too.
-        string exitNode = "0x" + (hubEntryNode & 0xFF).ToString("X2", CultureInfo.InvariantCulture);
-        outText.Append("\t\tWARP_NODE(0xF0, ").Append(hubLevel)
-            .Append(", 0x01, ").Append(exitNode).Append(", WARP_NO_CHECKPOINT),\n");
-        outText.Append("\t\tWARP_NODE(0xF1, ").Append(hubLevel)
-            .Append(", 0x01, ").Append(exitNode).Append(", WARP_NO_CHECKPOINT),\n");
-        outText.Append("\t\tOBJECT(MODEL_NONE, ").Append(spawn.X).Append(", ").Append(spawn.Y)
-            .Append(", ").Append(spawn.Z).Append(", 0, ").Append(spawn.Yaw)
-            .Append(", 0, (0x0A << 16), bhvAirborneWarp),\n");
-        // One spawn marker per replaced course, in front of the hub teleporter
-        // that leads to it; its node is what the course's 0xF1 points at.
-        // HubEntry.Yaw is in SM64 angle units; the level script OBJECT takes
-        // degrees and the engine converts them back to SM64 units.
-        foreach (HubEntry hubEntry in hubEntries)
+        foreach (AreaScriptData area in areas.OrderBy(area => area.AreaNumber))
         {
-            int yawDegrees = LevelObjects.AngleDegrees(hubEntry.Yaw);
-            outText.Append("\t\t/* hub entry node 0x")
-                .Append(hubEntry.Node.ToString("X2", CultureInfo.InvariantCulture)).Append(" */\n");
-            outText.Append("\t\tWARP_NODE(0x")
-                .Append(hubEntry.Node.ToString("X2", CultureInfo.InvariantCulture))
-                .Append(", ").Append(hubLevel)
-                .Append(", 0x01, 0x0A, WARP_NO_CHECKPOINT),\n");
-            outText.Append("\t\tOBJECT(MODEL_NONE, ").Append(hubEntry.X).Append(", ")
-                .Append(hubEntry.Y).Append(", ").Append(hubEntry.Z).Append(", 0, ")
-                .Append(yawDegrees).Append(", 0, (0x")
-                .Append(hubEntry.Node.ToString("X2", CultureInfo.InvariantCulture))
-                .Append(" << 16), bhvAirborneWarp),\n");
-        }
-        foreach (LevelObject obj in objects)
-        {
-            outText.Append("\t\t/* ").Append(obj.Bhv).Append(" */\n");
-            outText.Append("\t\tOBJECT(").Append(obj.Model).Append(", ").Append(obj.X).Append(", ")
-                .Append(obj.Y).Append(", ").Append(obj.Z).Append(", 0, ").Append(obj.Yaw & 0xFFFF)
-                .Append(", 0, 0x").Append(obj.Beh.ToString("X8", CultureInfo.InvariantCulture))
-                .Append(", ").Append(obj.Bhv).Append("),\n");
-        }
-
-        foreach (WarpInfo warp in warps)
-        {
-            if (warp.Vanilla)
+            int areaNo = area.AreaNumber;
+            string areaHex = "0x" + areaNo.ToString("X2", CultureInfo.InvariantCulture);
+            string areaId = $"{lvl}_area_{areaNo}";
+            var spawn = area.Spawn;
+            IReadOnlyList<WarpInfo> warps = area.Warps;
+            IReadOnlyList<LevelObject> objects = area.Objects;
+            IReadOnlyList<HubEntry> hubEntries = area.HubEntries ?? Array.Empty<HubEntry>();
+            outText.Append("\tAREA(").Append(areaNo).Append(", ").Append(areaId).Append("),\n");
+            // 0x0A is the entry node: the engine uses it to spawn Mario, and
+            // DynOS_Warp_ToLevel reads it for a new level (destination area = this area).
+            outText.Append("\t\tWARP_NODE(0x0A, ").Append(selfLevel)
+                .Append(", ").Append(areaHex).Append(", 0x0A, WARP_NO_CHECKPOINT),\n");
+            string exitNode = "0x" + (area.HubEntryNode & 0xFF).ToString("X2", CultureInfo.InvariantCulture);
+            string exitArea = "0x" + Math.Clamp(area.ExitHubArea, 1, 15).ToString("X2", CultureInfo.InvariantCulture);
+            outText.Append("\t\tWARP_NODE(0xF0, ").Append(hubLevel)
+                .Append(", ").Append(exitArea).Append(", ").Append(exitNode).Append(", WARP_NO_CHECKPOINT),\n");
+            outText.Append("\t\tWARP_NODE(0xF1, ").Append(hubLevel)
+                .Append(", ").Append(exitArea).Append(", ").Append(exitNode).Append(", WARP_NO_CHECKPOINT),\n");
+            outText.Append("\t\tOBJECT(MODEL_NONE, ").Append(spawn.X).Append(", ").Append(spawn.Y)
+                .Append(", ").Append(spawn.Z).Append(", 0, ").Append(spawn.Yaw)
+                .Append(", 0, (0x0A << 16), bhvAirborneWarp),\n");
+            // One spawn marker per replaced course, in front of the hub teleporter
+            // that leads to it; its node is what the course's 0xF1 points at.
+            foreach (HubEntry hubEntry in hubEntries)
             {
-                // Option C: the engine owns the warp. The node lives in this
-                // script and bhvWarp/bhvWarpPipe interacts with Mario; no Lua
-                // trigger is involved. 0x0A is the entry node of every level.
-                outText.Append("\t\t/* teleporter -> zone ").Append(warp.Target)
-                    .Append(" (").Append(warp.TargetLevel).Append(", engine warp) */\n");
+                int yawDegrees = LevelObjects.AngleDegrees(hubEntry.Yaw);
+                string markerArea = "0x" + Math.Clamp(hubEntry.Area, 1, 15).ToString("X2", CultureInfo.InvariantCulture);
+                outText.Append("\t\t/* hub entry node 0x")
+                    .Append(hubEntry.Node.ToString("X2", CultureInfo.InvariantCulture)).Append(" */\n");
                 outText.Append("\t\tWARP_NODE(0x")
-                    .Append(warp.Node.ToString("X2", CultureInfo.InvariantCulture))
-                    .Append(", ").Append(warp.TargetLevel)
-                    .Append(", 0x01, 0x0A, WARP_NO_CHECKPOINT),\n");
-                string model = warp.Pipe ? "MODEL_BITS_WARP_PIPE" : "MODEL_NONE";
-                string behavior = warp.Pipe ? "bhvWarpPipe" : "bhvWarp";
-                outText.Append("\t\tOBJECT(").Append(model).Append(", ").Append(warp.X).Append(", ")
-                    .Append(warp.Y).Append(", ").Append(warp.Z).Append(", 0, ")
-                    .Append(warp.Yaw & 0xFFFF).Append(", 0, (0x")
-                    .Append(warp.Node.ToString("X2", CultureInfo.InvariantCulture))
-                    .Append(" << 16), ").Append(behavior).Append("),\n");
-                continue;
+                    .Append(hubEntry.Node.ToString("X2", CultureInfo.InvariantCulture))
+                    .Append(", ").Append(hubLevel)
+                    .Append(", ").Append(markerArea).Append(", 0x0A, WARP_NO_CHECKPOINT),\n");
+                outText.Append("\t\tOBJECT(MODEL_NONE, ").Append(hubEntry.X).Append(", ")
+                    .Append(hubEntry.Y).Append(", ").Append(hubEntry.Z).Append(", 0, ")
+                    .Append(yawDegrees).Append(", 0, (0x")
+                    .Append(hubEntry.Node.ToString("X2", CultureInfo.InvariantCulture))
+                    .Append(" << 16), bhvAirborneWarp),\n");
             }
 
-            outText.Append("\t\t/* teleporter -> zone ").Append(warp.Target)
-                .Append(" (marker: ").Append(markerModel).Append(") */\n");
-            // new level: keep the Lua trigger, its destination is a runtime
-            // level number. Bit 0 of the low half marks a pipe.
-            outText.Append("\t\tOBJECT(").Append(warp.Model).Append(", ").Append(warp.X).Append(", ")
-                .Append(warp.Y).Append(", ").Append(warp.Z).Append(", 0, ")
-                .Append(warp.Yaw & 0xFFFF).Append(", 0, (")
-                .Append(warp.Target).Append(" << 16)")
-                .Append(warp.Pipe ? " | 1" : string.Empty)
-                .Append(", id_bhvZoneWarp),\n");
+            foreach (LevelObject obj in objects)
+            {
+                outText.Append("\t\t/* ").Append(obj.Bhv).Append(" */\n");
+                outText.Append("\t\tOBJECT(").Append(obj.Model).Append(", ").Append(obj.X).Append(", ")
+                    .Append(obj.Y).Append(", ").Append(obj.Z).Append(", 0, ").Append(obj.Yaw & 0xFFFF)
+                    .Append(", 0, 0x").Append(obj.Beh.ToString("X8", CultureInfo.InvariantCulture))
+                    .Append(", ").Append(obj.Bhv).Append("),\n");
+            }
+
+            foreach (WarpInfo warp in warps)
+            {
+                string targetAreaHex = "0x" + Math.Clamp(warp.TargetArea, 1, 15).ToString("X2", CultureInfo.InvariantCulture);
+                if (warp.Vanilla)
+                {
+                    // Option C: the engine owns the warp. The node lives in this
+                    // script and bhvWarp/bhvWarpPipe interacts with Mario; no Lua
+                    // trigger is involved. 0x0A is the entry node of every area.
+                    outText.Append("\t\t/* teleporter -> zone ").Append(warp.Target)
+                        .Append(" (").Append(warp.TargetLevel).Append(", engine warp) */\n");
+                    outText.Append("\t\tWARP_NODE(0x")
+                        .Append(warp.Node.ToString("X2", CultureInfo.InvariantCulture))
+                        .Append(", ").Append(warp.TargetLevel)
+                        .Append(", ").Append(targetAreaHex).Append(", 0x0A, WARP_NO_CHECKPOINT),\n");
+                    string model = warp.Pipe ? "MODEL_BITS_WARP_PIPE" : "MODEL_NONE";
+                    string behavior = warp.Pipe ? "bhvWarpPipe" : "bhvWarp";
+                    outText.Append("\t\tOBJECT(").Append(model).Append(", ").Append(warp.X).Append(", ")
+                        .Append(warp.Y).Append(", ").Append(warp.Z).Append(", 0, ")
+                        .Append(warp.Yaw & 0xFFFF).Append(", 0, (0x")
+                        .Append(warp.Node.ToString("X2", CultureInfo.InvariantCulture))
+                        .Append(" << 16), ").Append(behavior).Append("),\n");
+                    continue;
+                }
+
+                outText.Append("\t\t/* teleporter -> zone ").Append(warp.Target)
+                    .Append(" (marker: ").Append(markerModel).Append(") */\n");
+                // new level (or same-level new area): Lua trigger, destination
+                // number known at runtime. Bit 0 marks a pipe, bits 1..7 the
+                // zero-based destination section inside the target zone.
+                int areaBits = Math.Clamp(warp.TargetArea, 1, 15) - 1;
+                outText.Append("\t\tOBJECT(").Append(warp.Model).Append(", ").Append(warp.X).Append(", ")
+                    .Append(warp.Y).Append(", ").Append(warp.Z).Append(", 0, ")
+                    .Append(warp.Yaw & 0xFFFF).Append(", 0, (")
+                    .Append(warp.Target).Append(" << 16)");
+                if (areaBits != 0)
+                {
+                    outText.Append(" | ").Append(areaBits << 1);
+                }
+
+                if (warp.Pipe)
+                {
+                    outText.Append(" | 1");
+                }
+
+                outText.Append(", id_bhvZoneWarp),\n");
+            }
+
+            if (collision)
+            {
+                outText.Append("\t\tTERRAIN(").Append(areaId).Append("_collision),\n");
+            }
+
+            outText.Append("\t\tMACRO_OBJECTS(").Append(areaId).Append("_macro_objs),\n");
+            outText.Append("\t\tSET_BACKGROUND_MUSIC(0x00, SEQ_LEVEL_GRASS),\n");
+            outText.Append("\t\tTERRAIN_TYPE(TERRAIN_GRASS),\n");
+            outText.Append("\tEND_AREA(),\n");
         }
 
-        if (collision)
-        {
-            outText.Append("\t\tTERRAIN(").Append(lvl).Append("_area_1_collision),\n");
-        }
-
-        outText.Append("\t\tMACRO_OBJECTS(").Append(lvl).Append("_area_1_macro_objs),\n");
-        outText.Append("\t\tSET_BACKGROUND_MUSIC(0x00, SEQ_LEVEL_GRASS),\n");
-        outText.Append("\t\tTERRAIN_TYPE(TERRAIN_GRASS),\n");
-        outText.Append("\tEND_AREA(),\n");
         outText.Append("\tFREE_LEVEL_POOL(),\n");
-        outText.Append("\tMARIO_POS(1, ").Append(spawn.Yaw).Append(", ").Append(spawn.X).Append(", ")
-            .Append(spawn.Y).Append(", ").Append(spawn.Z).Append("),\n");
+        foreach (AreaScriptData area in areas.OrderBy(area => area.AreaNumber))
+        {
+            var spawn = area.Spawn;
+            outText.Append("\tMARIO_POS(").Append(area.AreaNumber).Append(", ")
+                .Append(spawn.Yaw).Append(", ").Append(spawn.X).Append(", ")
+                .Append(spawn.Y).Append(", ").Append(spawn.Z).Append("),\n");
+        }
+
         outText.Append("\tCALL(0, lvl_init_or_update),\n");
         outText.Append("\tCALL_LOOP(1, lvl_init_or_update),\n");
         outText.Append("\tCLEAR_LEVEL(),\n\tSLEEP_BEFORE_EXIT(1),\n\tEXIT(),\n};\n");
         return outText.ToString();
     }
 
-    public static string EmitLevelHeader(string lvl, bool hasCollision = true)
+    public static string EmitLevelHeader(
+        string lvl, bool hasCollision = true, IReadOnlyList<int>? areas = null)
     {
+        areas ??= new[] { 1 };
         string guard = (lvl + "_HEADER_H").ToUpperInvariant();
         var outText = new StringBuilder(512);
         outText.Append("#ifndef ").Append(guard).Append("\n#define ").Append(guard).Append("\n\n");
         outText.Append("#include \"types.h\"\n\n");
         outText.Append("extern const LevelScript level_").Append(lvl).Append("_entry[];\n");
-        outText.Append("extern const GeoLayout ").Append(lvl).Append("_area_1_geo[];\n");
-        outText.Append("extern const GeoLayout ").Append(lvl).Append("_area_1[];\n");
-        outText.Append("extern const MacroObject ").Append(lvl).Append("_area_1_macro_objs[];\n");
-        if (hasCollision)
+        foreach (int area in areas.OrderBy(n => n))
         {
-            outText.Append("extern const Collision ").Append(lvl).Append("_area_1_collision[];\n");
+            string areaId = $"{lvl}_area_{area}";
+            outText.Append("extern const GeoLayout ").Append(areaId).Append("_geo[];\n");
+            outText.Append("extern const GeoLayout ").Append(areaId).Append("[];\n");
+            outText.Append("extern const MacroObject ").Append(areaId).Append("_macro_objs[];\n");
+            if (hasCollision)
+            {
+                outText.Append("extern const Collision ").Append(areaId).Append("_collision[];\n");
+            }
         }
 
         outText.Append("\n#endif\n");
         return outText.ToString();
     }
 
-    public static string EmitLevelGeoC(string lvl) =>
-        Header +
-        "#include <ultra64.h>\n#include \"sm64.h\"\n#include \"geo_commands.h\"\n\n" +
-        "#include \"game/level_geo.h\"\n#include \"game/geo_misc.h\"\n" +
-        "#include \"game/camera.h\"\n#include \"game/moving_texture.h\"\n" +
-        "#include \"game/screen_transition.h\"\n#include \"game/paintings.h\"\n\n" +
-        "#include \"make_const_nonconst.h\"\n\n" +
-        "#include \"levels/" + lvl + "/header.h\"\n" +
-        "#include \"levels/" + lvl + "/areas/1/geo.inc.c\"\n";
-
-    public static string EmitLevelDataC(string lvl, bool hasCollision = true)
+    public static string EmitLevelGeoC(string lvl, IReadOnlyList<int>? areas = null)
     {
+        areas ??= new[] { 1 };
+        var outText = new StringBuilder(512);
+        outText.Append(Header);
+        outText.Append("#include <ultra64.h>\n#include \"sm64.h\"\n#include \"geo_commands.h\"\n\n")
+            .Append("#include \"game/level_geo.h\"\n#include \"game/geo_misc.h\"\n")
+            .Append("#include \"game/camera.h\"\n#include \"game/moving_texture.h\"\n")
+            .Append("#include \"game/screen_transition.h\"\n#include \"game/paintings.h\"\n\n")
+            .Append("#include \"make_const_nonconst.h\"\n\n")
+            .Append("#include \"levels/").Append(lvl).Append("/header.h\"\n");
+        foreach (int area in areas.OrderBy(n => n))
+        {
+            outText.Append("#include \"levels/").Append(lvl).Append("/areas/").Append(area)
+                .Append("/geo.inc.c\"\n");
+        }
+
+        return outText.ToString();
+    }
+
+    public static string EmitLevelDataC(
+        string lvl, bool hasCollision = true, IReadOnlyList<int>? areas = null)
+    {
+        areas ??= new[] { 1 };
         var outText = new StringBuilder(512);
         outText.Append(Header);
         outText.Append("#include <ultra64.h>\n#include \"sm64.h\"\n#include \"surface_terrains.h\"\n")
@@ -862,17 +999,23 @@ public static partial class LevelCExporter
             .Append("#include \"make_const_nonconst.h\"\n\n")
             .Append("#include \"levels/").Append(lvl).Append("/header.h\"\n")
             .Append("#include \"levels/").Append(lvl).Append("/model.inc.c\"\n");
-        if (hasCollision)
+        foreach (int area in areas.OrderBy(n => n))
         {
-            outText.Append("#include \"levels/").Append(lvl).Append("/areas/1/collision.inc.c\"\n");
+            if (hasCollision)
+            {
+                outText.Append("#include \"levels/").Append(lvl).Append("/areas/").Append(area)
+                    .Append("/collision.inc.c\"\n");
+            }
+
+            outText.Append("#include \"levels/").Append(lvl).Append("/areas/").Append(area)
+                .Append("/macro.inc.c\"\n");
         }
 
-        outText.Append("#include \"levels/").Append(lvl).Append("/areas/1/macro.inc.c\"\n");
         return outText.ToString();
     }
 
-    public static string EmitEmptyMacro(string lvl) =>
-        "const MacroObject " + lvl + "_area_1_macro_objs[] = {\n\tMACRO_OBJECT_END(),\n};\n";
+    public static string EmitEmptyMacro(string lvl, int area = 1) =>
+        $"const MacroObject {lvl}_area_{area}_macro_objs[] = {{\n\tMACRO_OBJECT_END(),\n}};\n";
 
     /// <summary>
     /// Collision list grouped by surface type. Every face carries the surface

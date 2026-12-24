@@ -1,3 +1,4 @@
+using MCintoSM64.Core.App;
 using MCintoSM64.Core.Blocks;
 using MCintoSM64.Core.Export;
 using MCintoSM64.Core.Models;
@@ -49,7 +50,8 @@ internal static class ImportCommand
 
         if (args.Count > 3)
         {
-            ExportReport report = ModExporter.Export(project, args[3]);
+            ExportReport report = ModExporter.Export(
+                project, args[3], coinGround: CoinGroundSettings.FromFolders(Folders.Load()));
             Console.WriteLine($"mod: {report.ModDir} ({report.Files.Count} files)");
             foreach (string warning in report.Warnings)
             {

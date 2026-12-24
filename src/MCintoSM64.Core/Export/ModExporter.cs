@@ -33,7 +33,7 @@ public static class ModExporter
 
     /// <summary>Every problem the UI should confirm before writing a mod.</summary>
     public static IReadOnlyList<string> Preflight(Project project) =>
-        LevelObjects.Preflight(project.Zones.Where(z => z.HasStructure));
+        LevelObjects.Preflight(project);
 
     /// <summary>
     /// Write the mod folder. <paramref name="outputDir"/> may be the parent
@@ -49,7 +49,7 @@ public static class ModExporter
         string slug = Slugify(project.Name);
         double scale = project.Scale;
 
-        List<Zone> zones = project.Zones.Where(z => z.HasStructure).ToList();
+        List<Zone> zones = project.Zones.Where(z => z.HasAnyStructure).ToList();
         if (zones.Count == 0)
         {
             throw new InvalidOperationException("no structure loaded");
@@ -103,37 +103,66 @@ public static class ModExporter
         for (int i = 0; i < zones.Count; i++)
         {
             Zone zone = zones[i];
-            List<Chunk> chunks = ZoneCompiler.LevelChunks(zone, project);
-            (Vec3d lo, Vec3d hi) = BboxBlocks(chunks.SelectMany(c => c.Faces));
-            var centre = new Vec3d(
-                Math.Round((lo.X + hi.X) / 2.0, 3),
-                Math.Round((lo.Y + hi.Y) / 2.0, 3),
-                Math.Round((lo.Z + hi.Z) / 2.0, 3));
-
-            double topY = chunks.SelectMany(c => c.Faces)
-                .SelectMany(f => f.Points.Select(p => p.Y / (double)f.UnitsPerBlock))
-                .DefaultIfEmpty(zone.Size.Y).Max();
-            double span = LevelSpan(zone, chunks, centre, scale, topY);
-            if (span > LevelObjects.S16Limit)
+            (List<Dictionary<int, int>> areaActs, List<string> actNames) =
+                LevelObjects.LevelStarSlots(zone, warnings);
+            int filled = zone.Areas.Count(a => a.HasStructure);
+            var areas = new List<AreaPlanEntry>();
+            for (int ai = 0; ai < zone.Areas.Count; ai++)
             {
-                int maxScale = (int)(scale * LevelObjects.S16Limit / span);
-                throw new InvalidOperationException(
-                    $"zone '{zone.Name}' is too big for a real SM64 level at scale {project.Scale}: " +
-                    $"the level is limited to +-{LevelObjects.S16Limit} units. Lower the scale to " +
-                    $"{maxScale} or split the structure.");
+                ZoneArea section = zone.Areas[ai];
+                if (!section.HasStructure)
+                {
+                    continue;
+                }
+
+                List<Chunk> areaChunks = ZoneCompiler.LevelChunks(section, project);
+                (Vec3d lo, Vec3d hi) = BboxBlocks(areaChunks.SelectMany(c => c.Faces));
+                var centre = new Vec3d(
+                    Math.Round((lo.X + hi.X) / 2.0, 3),
+                    Math.Round((lo.Y + hi.Y) / 2.0, 3),
+                    Math.Round((lo.Z + hi.Z) / 2.0, 3));
+
+                double topY = areaChunks.SelectMany(c => c.Faces)
+                    .SelectMany(f => f.Points.Select(p => p.Y / (double)f.UnitsPerBlock))
+                    .DefaultIfEmpty(section.Size.Y).Max();
+                double span = LevelSpan(section, areaChunks, centre, scale, topY);
+                if (span > LevelObjects.S16Limit)
+                {
+                    int maxScale = (int)(scale * LevelObjects.S16Limit / span);
+                    throw new InvalidOperationException(
+                        $"zone '{zone.Name}' section '{section.Name}' is too big for a real SM64 level " +
+                        $"at scale {project.Scale}: the area is limited to +-{LevelObjects.S16Limit} units. " +
+                        $"Lower the scale to {maxScale} or split the structure.");
+                }
+
+                // Every section gets unique chunk names so the shared model
+                // file cannot emit the same mesh symbol twice.
+                int areaNumber = ai + 1;
+                List<Chunk> chunks = filled > 1
+                    ? areaChunks.Select(chunk => new Chunk(
+                        $"a{areaNumber}_{chunk.Name}", chunk.Anchor, chunk.Faces, chunk.Cells)).ToList()
+                    : areaChunks;
+                Dictionary<int, int> acts = ai < areaActs.Count
+                    ? areaActs[ai]
+                    : new Dictionary<int, int>();
+                (double spawnX, double spawnY, double spawnZ, int spawnYaw) = ZoneSpawn(section, topY);
+                (int sx, int sy, int sz) = LevelObjects.LevelPoint(spawnX, spawnY, spawnZ, scale, centre);
+                double deathY = ZoneDeathY(chunks, centre, scale);
+                areas.Add(new AreaPlanEntry(
+                    ai, section, chunks, centre, scale, acts, sx, sy, sz, spawnYaw, deathY));
             }
 
-            (Dictionary<int, int> acts, List<string> actNames) = LevelObjects.ZoneStarSlots(zone, warnings);
-            (double spawnX, double spawnY, double spawnZ, int spawnYaw) = ZoneSpawn(zone, topY);
-            (int sx, int sy, int sz) = LevelObjects.LevelPoint(spawnX, spawnY, spawnZ, scale, centre);
-            double deathY = ZoneDeathY(chunks, centre, scale);
+            if (areas.Count == 0)
+            {
+                continue;
+            }
+
             int zoneIndex = project.Zones.IndexOf(zone);
             VanillaLevel? replacement = replacements[i];
             string levelName = replacement?.Folder ?? $"{slug}_z{zoneIndex}";
             string levelConst = replacement?.LevelConst ?? string.Empty;
             plan.Add(new LevelPlanEntry(
-                zoneIndex, zone, chunks, centre, scale, courses[i], acts, actNames,
-                sx, sy, sz, spawnYaw, deathY, levelName, levelConst));
+                zoneIndex, zone, areas, scale, courses[i], actNames, levelName, levelConst));
         }
 
         // The engine boots in the hub (the replaced castle grounds). The start
@@ -159,7 +188,8 @@ public static class ModExporter
         project.StartZone = projectStart;
 
         List<string> allNames = plan
-            .SelectMany(p => p.Chunks)
+            .SelectMany(p => p.Areas)
+            .SelectMany(a => a.Chunks)
             .SelectMany(c => ZoneCompiler.TextureNames(c.Faces))
             .Distinct()
             .OrderBy(name => name, StringComparer.Ordinal)
@@ -173,14 +203,14 @@ public static class ModExporter
                 + string.Join(", ", bank.Missing.Take(6)));
         }
 
-        // Every zone can pick its own leaves, grass and grass_block colours:
-        // bake the averages and tint tables per distinct setting before the
-        // shared texture sizes are halved.
+        // Every zone can pick its own leaves, grass, grass_block and water
+        // colours: bake the averages and tint tables per distinct setting
+        // before the shared texture sizes are halved.
         var tintData = new Dictionary<BlockTints, Dictionary<string, (byte R, byte G, byte B)>>();
-        foreach (BlockTints tints in plan.Select(p => p.Zone.Tints).Distinct())
+        foreach (BlockTints tints in plan.SelectMany(p => p.Areas).Select(a => a.Area.Tints).Distinct())
         {
             Dictionary<string, (byte R, byte G, byte B)> zoneColours = bank.AveragesFor(tints);
-            zoneColours.TryAdd("water_still", (56, 116, 190));
+            zoneColours.TryAdd("water_still", WaterFallbackAverage(tints.Water));
             tintData[tints] = zoneColours;
         }
 
@@ -218,14 +248,29 @@ public static class ModExporter
         // Option C resolves every teleporter before any script is written: the
         // hub's per-course entry nodes must be known when a course points its
         // 0xF1 at them, and that course may come before the hub in the plan.
-        var warpsByIndex = new List<List<WarpInfo>>(plan.Count);
-        for (int i = 0; i < plan.Count; i++)
+        var warpsByArea = new Dictionary<AreaPlanEntry, List<WarpInfo>>();
+        foreach (LevelPlanEntry entry in plan)
         {
-            warpsByIndex.Add(BuildWarps(plan[i], plan, project, markerModel, warnings));
+            foreach (AreaPlanEntry section in entry.Areas)
+            {
+                warpsByArea[section] = BuildWarps(
+                    entry, section, plan, project, markerModel, warnings);
+            }
         }
 
-        (List<HubEntry> hubEntries, Dictionary<int, int> hubEntryByCourse) =
-            BuildHubEntries(plan[hubIndex], warpsByIndex[hubIndex], plan, warnings);
+        var hubEntriesByArea = new Dictionary<AreaPlanEntry, List<HubEntry>>();
+        var hubReturnByCourse = new Dictionary<int, (int Node, int Area)>();
+        {
+            LevelPlanEntry hub = plan[hubIndex];
+            var sharedNodes = new Dictionary<int, int>();
+            foreach (AreaPlanEntry hubArea in hub.Areas.OrderBy(a => a.AreaNumber))
+            {
+                hubEntriesByArea[hubArea] = BuildHubEntries(
+                    hub, hubArea, warpsByArea[hubArea], plan, sharedNodes,
+                    hubReturnByCourse, warnings);
+            }
+        }
+
         // Mr. I's iris needs a fenced redirect when another model (moneybag)
         // keeps the vanilla 0x66 slot and the iris is loaded in a free slot
         bool irisAlias = false;
@@ -265,40 +310,72 @@ public static class ModExporter
                 }
             }
 
-            var infos = new List<ChunkInfo>();
             var usedTex = new List<string>();
-            foreach (Chunk chunk in entry.Chunks)
+            var combinedChunks = new List<Chunk>();
+            var areaInfos = new Dictionary<AreaPlanEntry, List<ChunkInfo>>();
+            var areaNumbers = new List<int>();
+            var usedByTints = new Dictionary<BlockTints, HashSet<string>>();
+            foreach (AreaPlanEntry section in entry.Areas.OrderBy(a => a.AreaNumber))
             {
-                string mesh = $"{lvl}_{chunk.Name}";
-                // Same rule as the model: the geo cannot disagree with it.
-                (bool opaque, bool cutout, bool blend) =
-                    LevelCExporter.Passes(chunk.Faces, project.Textures);
-                infos.Add(new ChunkInfo(
-                    mesh,
-                    (int)Math.Round((chunk.Anchor.X - entry.Centre.X) * entry.Scale),
-                    (int)Math.Round((chunk.Anchor.Y - entry.Centre.Y) * entry.Scale),
-                    (int)Math.Round((chunk.Anchor.Z - entry.Centre.Z) * entry.Scale),
-                    opaque,
-                    cutout,
-                    blend));
-                foreach (string name in ZoneCompiler.TextureNames(chunk.Faces))
+                BlockTints sectionTints = section.Area.Tints;
+                if (!usedByTints.TryGetValue(sectionTints, out HashSet<string>? tintNames))
                 {
-                    if (!usedTex.Contains(name))
+                    tintNames = new HashSet<string>(StringComparer.Ordinal);
+                    usedByTints[sectionTints] = tintNames;
+                }
+
+                var infos = new List<ChunkInfo>();
+                foreach (Chunk chunk in section.Chunks)
+                {
+                    string mesh = $"{lvl}_{chunk.Name}";
+                    // Same rule as the model: the geo cannot disagree with it.
+                    (bool opaque, bool cutout, bool blend) =
+                        LevelCExporter.Passes(chunk.Faces, project.Textures);
+                    infos.Add(new ChunkInfo(
+                        mesh,
+                        (int)Math.Round((chunk.Anchor.X - section.Centre.X) * section.Scale),
+                        (int)Math.Round((chunk.Anchor.Y - section.Centre.Y) * section.Scale),
+                        (int)Math.Round((chunk.Anchor.Z - section.Centre.Z) * section.Scale),
+                        opaque,
+                        cutout,
+                        blend));
+                    foreach (string name in ZoneCompiler.TextureNames(chunk.Faces))
                     {
-                        usedTex.Add(name);
+                        tintNames.Add(name);
+                        if (!usedTex.Contains(name))
+                        {
+                            usedTex.Add(name);
+                        }
                     }
                 }
+
+                combinedChunks.AddRange(section.Chunks);
+                areaInfos[section] = infos;
+                areaNumbers.Add(section.AreaNumber);
             }
+
+            LevelTexturePlan texturePlan = BuildLevelTexturePlan(entry, usedTex, usedByTints, tintData);
 
             // a custom skybox is independent of the block materials: the level
             // geo points at its own 80-entry texture list
-            List<TextureImage> skyTiles = zone.Skybox == Zone.SkyboxCustom && zone.SkyboxBytes.Length > 0
-                ? BlockTextures.SkyboxTiles(zone.SkyboxBytes)
+            ZoneArea? customSky = entry.Areas.Select(a => a.Area)
+                .FirstOrDefault(a => a.Skybox == Zone.SkyboxCustom && a.SkyboxBytes.Length > 0);
+            if (customSky is not null && entry.Areas.Select(a => a.Area)
+                    .Where(a => a.Skybox == Zone.SkyboxCustom && a.SkyboxBytes.Length > 0)
+                    .Select(a => Convert.ToBase64String(a.SkyboxBytes)).Distinct(StringComparer.Ordinal).Count() > 1)
+            {
+                LevelObjects.Warn(warnings,
+                    $"zone '{zone.Name}': sections use different custom skybox images; the level uses " +
+                    $"the first one ({customSky.SkyboxName})");
+            }
+
+            List<TextureImage> skyTiles = customSky is not null
+                ? BlockTextures.SkyboxTiles(customSky.SkyboxBytes)
                 : new List<TextureImage>();
 
             string modelText = EmitLevelModelWithRetry(
-                lvl, zone, entry.Chunks, entry.Scale, entry.Centre, project.Textures,
-                tintData[zone.Tints], bank, warnings);
+                lvl, zone, combinedChunks, entry.Scale, entry.EntryArea.Centre, project.Textures,
+                texturePlan.Slots, texturePlan.ChunkSlots, texturePlan.ChunkColours, bank, warnings);
             if (skyTiles.Count > 0)
             {
                 modelText += LevelCExporter.EmitSkyboxModel(lvl, skyTiles.Count);
@@ -306,115 +383,141 @@ public static class ModExporter
 
             Write(Path.Combine(levelDir, "model.inc.c"), modelText);
 
-            SkyboxBackground background = zone.Skybox switch
-            {
-                Zone.SkyboxNone => new SkyboxBackground(Color: 0x0001),
-                Zone.SkyboxCustom when skyTiles.Count > 0 =>
-                    new SkyboxBackground(PtrList: lvl + "_sky_ptrlist"),
-                Zone.SkyboxCustom => new SkyboxBackground(Color: 0x7E3F),
-                >= 0 and <= 9 => new SkyboxBackground(EnumName: SkyboxBackgroundNames[zone.Skybox]),
-                _ => new SkyboxBackground(EnumName: "BACKGROUND_OCEAN_SKY"),
-            };
-
-            Write(Path.Combine(levelDir, "areas", "1", "geo.inc.c"),
-                LevelCExporter.EmitLevelGeo(lvl, infos, background));
-            Write(Path.Combine(levelDir, "geo.c"), LevelCExporter.EmitLevelGeoC(lvl));
-
             bool hasCollision = project.Collision;
+            Write(Path.Combine(levelDir, "geo.c"), LevelCExporter.EmitLevelGeoC(lvl, areaNumbers));
             Write(Path.Combine(levelDir, "leveldata.c"),
-                LevelCExporter.EmitLevelDataC(lvl, hasCollision));
-            Write(Path.Combine(levelDir, "areas", "1", "macro.inc.c"),
-                LevelCExporter.EmitEmptyMacro(lvl));
-
-            // a bhvWarpPipe object loads the vanilla hollow pipe collision
-            // itself (no exporter box, or the box closes the pipe mouth). Only
-            // a pipe that keeps the Lua trigger (new level destination) needs
-            // the tube in the level collision; a skipped warp gets nothing.
-            var luaPipes = new HashSet<PlacedObject>();
-            foreach (WarpInfo warp in warpsByIndex[planIndex])
-            {
-                if (warp.Pipe && !warp.Vanilla && warp.Source is not null)
-                {
-                    luaPipes.Add(warp.Source);
-                }
-            }
-
-            // water is a volume: its plane is not collision, it becomes a water box
-            List<Face> collisionFaces = CollisionFaces(entry.Chunks)
-                .Concat(DeathPlane(entry.Chunks, entry.Scale, entry.Centre))
-                .Concat(LevelObjects.SolidColliders(zone, entry.Scale, entry.Centre, luaPipes))
-                .ToList();
-            if (zone.WorldLimit)
-            {
-                collisionFaces.AddRange(BoundsWalls(entry.Chunks, entry.Scale, entry.Centre));
-            }
-
-            var waterBoxes = new List<WaterBox>();
-            if (hasCollision)
-            {
-                Dictionary<(int X, int Y, int Z), Cell> cells =
-                    ZoneCompiler.BuildCells(zone, project.Surface);
-                List<WaterBox> raw = ZoneCompiler.WaterGeometry(cells).Boxes;
-                if (raw.Count > LevelObjects.MaxWaterBoxes)
-                {
-                    LevelObjects.Warn(warnings,
-                        $"zone '{zone.Name}': {raw.Count} water volumes, the engine reads only " +
-                        $"{LevelObjects.MaxWaterBoxes} per area");
-                }
-
-                foreach (WaterBox box in raw.Take(LevelObjects.MaxWaterBoxes))
-                {
-                    waterBoxes.Add(ToEngineWaterBox(box, entry.Scale, entry.Centre));
-                }
-
-                Write(Path.Combine(levelDir, "areas", "1", "collision.inc.c"),
-                    LevelCExporter.EmitLevelCollision(
-                        lvl, collisionFaces, entry.Scale, entry.Centre, project.Surface, waterBoxes));
-            }
-
+                LevelCExporter.EmitLevelDataC(lvl, hasCollision, areaNumbers));
             Write(Path.Combine(levelDir, "header.h"),
-                LevelCExporter.EmitLevelHeader(lvl, hasCollision));
+                LevelCExporter.EmitLevelHeader(lvl, hasCollision, areaNumbers));
 
-            List<WarpInfo> warps = warpsByIndex[planIndex];
+            var loadsAll = new List<(string Model, string Geo)>();
+            var areaScripts = new List<AreaScriptData>();
+            foreach (AreaPlanEntry section in entry.Areas.OrderBy(a => a.AreaNumber))
+            {
+                int areaNo = section.AreaNumber;
+                ZoneArea area = section.Area;
+                string label = $"zone '{zone.Name} / {area.Name}'";
+                SkyboxBackground background = area.Skybox switch
+                {
+                    Zone.SkyboxNone => new SkyboxBackground(Color: 0x0001),
+                    Zone.SkyboxCustom when skyTiles.Count > 0 =>
+                        new SkyboxBackground(PtrList: lvl + "_sky_ptrlist"),
+                    Zone.SkyboxCustom => new SkyboxBackground(Color: 0x7E3F),
+                    >= 0 and <= 9 => new SkyboxBackground(EnumName: SkyboxBackgroundNames[area.Skybox]),
+                    _ => new SkyboxBackground(EnumName: "BACKGROUND_OCEAN_SKY"),
+                };
 
-            CoinGrounder? coinGrounder = CoinGrounder.Create(zone, project.Surface, coinGround);
-            var content = LevelObjects.ZoneContentObjects(
-                zone, entry.Scale, entry.Centre, entry.Acts, warnings, coinGrounder);
-            var kinds = zone.Objects.Select(o => o.Kind).ToList();
-            kinds.AddRange(Enumerable.Repeat("teleporter", warps.Count));
-            List<string> extraModels = LevelObjects.ExtraModels(zone, project);
-            List<(string Model, string Geo)> loads =
-                LevelObjects.ModelLoads(content, kinds, markerModel, extraModels);
-            irisAlias |= loads.Any(l => l.Geo == "mr_i_iris_geo"
-                && l.Model.StartsWith("0x", StringComparison.Ordinal));
+                Write(Path.Combine(levelDir, "areas", areaNo.ToString(CultureInfo.InvariantCulture), "geo.inc.c"),
+                    LevelCExporter.EmitLevelGeo(lvl, areaInfos[section], background, areaNo));
+                Write(Path.Combine(levelDir, "areas", areaNo.ToString(CultureInfo.InvariantCulture), "macro.inc.c"),
+                    LevelCExporter.EmitEmptyMacro(lvl, areaNo));
+
+                List<WarpInfo> warps = warpsByArea[section];
+                // a bhvWarpPipe object loads the vanilla hollow pipe collision
+                // itself (no exporter box, or the box closes the pipe mouth). Only
+                // a pipe that keeps the Lua trigger (new level destination) needs
+                // the tube in the level collision; a skipped warp gets nothing.
+                var luaPipes = new HashSet<PlacedObject>();
+                foreach (WarpInfo warp in warps)
+                {
+                    if (warp.Pipe && !warp.Vanilla && warp.Source is not null)
+                    {
+                        luaPipes.Add(warp.Source);
+                    }
+                }
+
+                // water is a volume: its plane is not collision, it becomes a water box
+                List<Face> collisionFaces = CollisionFaces(section.Chunks)
+                    .Concat(DeathPlane(section.Chunks, section.Scale, section.Centre))
+                    .Concat(LevelObjects.SolidColliders(area, section.Scale, section.Centre, luaPipes))
+                    .ToList();
+                if (area.WorldLimit)
+                {
+                    collisionFaces.AddRange(BoundsWalls(section.Chunks, section.Scale, section.Centre));
+                }
+
+                Dictionary<(int X, int Y, int Z), Cell> cells =
+                    ZoneCompiler.BuildCells(area, project.Surface);
+                var waterBoxes = new List<WaterBox>();
+                if (hasCollision)
+                {
+                    List<WaterBox> raw = ZoneCompiler.WaterGeometry(cells).Boxes;
+                    if (raw.Count > LevelObjects.MaxWaterBoxes)
+                    {
+                        LevelObjects.Warn(warnings,
+                            $"{label}: {raw.Count} water volumes, the engine reads only " +
+                            $"{LevelObjects.MaxWaterBoxes} per area");
+                    }
+
+                    foreach (WaterBox box in raw.Take(LevelObjects.MaxWaterBoxes))
+                    {
+                        waterBoxes.Add(ToEngineWaterBox(box, section.Scale, section.Centre));
+                    }
+
+                    Write(Path.Combine(levelDir, "areas", areaNo.ToString(CultureInfo.InvariantCulture), "collision.inc.c"),
+                        LevelCExporter.EmitLevelCollision(
+                            lvl, collisionFaces, section.Scale, section.Centre, project.Surface, waterBoxes, areaNo));
+                }
+
+                CoinGrounder? coinGrounder = CoinGrounder.Create(area, cells, coinGround);
+                var content = LevelObjects.ZoneContentObjects(
+                    area, section.Scale, section.Centre, section.Acts, warnings, coinGrounder);
+                var kinds = area.Objects.Select(o => o.Kind).ToList();
+                kinds.AddRange(Enumerable.Repeat("teleporter", warps.Count));
+                List<string> extraModels = LevelObjects.ExtraModels(area, project);
+                List<(string Model, string Geo)> loads =
+                    LevelObjects.ModelLoads(content, kinds, markerModel, extraModels);
+                foreach (var load in loads)
+                {
+                    if (!loadsAll.Contains(load))
+                    {
+                        loadsAll.Add(load);
+                    }
+                }
+
+                irisAlias |= loads.Any(l => l.Geo == "mr_i_iris_geo"
+                    && l.Model.StartsWith("0x", StringComparison.Ordinal));
+
+                int exitNode = 0x0A;
+                int exitArea = plan[hubIndex].EntryArea.AreaNumber;
+                if (entry.IsVanilla && entry.Course > 0
+                    && hubReturnByCourse.TryGetValue(entry.Course, out (int Node, int Area) ret))
+                {
+                    exitNode = ret.Node;
+                    exitArea = ret.Area;
+                }
+
+                bool isHub = ReferenceEquals(entry.Zone, plan[hubIndex].Zone);
+                areaScripts.Add(new AreaScriptData(
+                    areaNo,
+                    (section.SpawnX, section.SpawnY, section.SpawnZ, section.SpawnYaw),
+                    warps,
+                    content,
+                    exitNode,
+                    exitArea,
+                    isHub && hubEntriesByArea.TryGetValue(section, out List<HubEntry>? entries)
+                        ? entries
+                        : null));
+            }
 
             int course = entry.IsVanilla ? entry.Course : 0;
             Write(Path.Combine(levelDir, "script.c"),
-                LevelCExporter.EmitLevelScript(
-                    lvl,
-                    (entry.SpawnX, entry.SpawnY, entry.SpawnZ, entry.SpawnYaw),
-                    warps, content, markerModel, hasCollision, loads,
+                LevelCExporter.EmitLevelScriptAreas(
+                    lvl, areaScripts, markerModel, hasCollision, loadsAll,
                     selfLevel: entry.IsVanilla ? entry.LevelConst : "0",
                     hubLevel: VanillaLevels.Hub.LevelConst,
-                    course: course,
-                    hubEntryNode: entry.IsVanilla && entry.Course > 0
-                        && hubEntryByCourse.TryGetValue(entry.Course, out int hubNode)
-                        ? hubNode
-                        : 0x0A,
-                    hubEntries: ReferenceEquals(entry.Zone, plan[hubIndex].Zone)
-                        ? hubEntries
-                        : null));
+                    course: course));
 
             if (project.Textures)
             {
-                List<string> sorted = usedTex.Distinct().OrderBy(n => n, StringComparer.Ordinal).ToList();
-                for (int i = 0; i < sorted.Count; i++)
+                for (int i = 0; i < texturePlan.Slots.Count; i++)
                 {
+                    LevelCExporter.LevelTextureSlot slot = texturePlan.Slots[i];
                     string path = Path.Combine(modDir, levelDir, $"tex_{i:00}.rgba16.png");
                     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    if (!bank.SavePng(sorted[i], path, zone.Tints))
+                    if (!bank.SavePng(slot.Name, path, slot.Tints))
                     {
-                        throw new InvalidOperationException($"no texture image for '{sorted[i]}'");
+                        throw new InvalidOperationException($"no texture image for '{slot.Name}'");
                     }
 
                     files.Add(path);
@@ -444,6 +547,82 @@ public static class ModExporter
         return new ExportReport(modDir, files, warnings);
     }
 
+    /// <summary>Texture slots of one level and the per-chunk lookups the model needs.</summary>
+    private sealed record LevelTexturePlan(
+        List<LevelCExporter.LevelTextureSlot> Slots,
+        Dictionary<string, IReadOnlyDictionary<string, int>> ChunkSlots,
+        Dictionary<string, IReadOnlyDictionary<string, (byte R, byte G, byte B)>> ChunkColours);
+
+    /// <summary>
+    /// Build the texture slots of one level: each section's four colours apply
+    /// to its own PNGs, a tinted texture used with different effective colours
+    /// gets one slot per colour and untinted textures stay shared.
+    /// </summary>
+    private static LevelTexturePlan BuildLevelTexturePlan(
+        LevelPlanEntry entry,
+        IReadOnlyList<string> usedTex,
+        IReadOnlyDictionary<BlockTints, HashSet<string>> usedByTints,
+        IReadOnlyDictionary<BlockTints, Dictionary<string, (byte R, byte G, byte B)>> tintData)
+    {
+        List<BlockTints> levelTints = entry.Areas
+            .OrderBy(a => a.AreaNumber)
+            .Select(a => a.Area.Tints)
+            .Distinct()
+            .ToList();
+        var tintTables = new Dictionary<BlockTints, IReadOnlyDictionary<string, (byte R, byte G, byte B)>>();
+        foreach (BlockTints tints in levelTints)
+        {
+            tintTables[tints] = BlockTextures.TintedTextures(tints);
+        }
+
+        var slots = new List<LevelCExporter.LevelTextureSlot>();
+        var slotIndex = new Dictionary<(string Name, string Tint), int>();
+        var slotsByTints = new Dictionary<BlockTints, Dictionary<string, int>>();
+        foreach (BlockTints tints in levelTints)
+        {
+            slotsByTints[tints] = new Dictionary<string, int>(StringComparer.Ordinal);
+        }
+
+        foreach (string name in usedTex.OrderBy(n => n, StringComparer.Ordinal))
+        {
+            foreach (BlockTints tints in levelTints)
+            {
+                if (!usedByTints[tints].Contains(name))
+                {
+                    continue;
+                }
+
+                (byte R, byte G, byte B)? applied =
+                    BlockTextures.AppliedTint(name, tints, tintTables[tints]);
+                string tintKey = applied is { } rgb ? $"{rgb.R},{rgb.G},{rgb.B}" : "";
+                if (!slotIndex.TryGetValue((name, tintKey), out int index))
+                {
+                    index = slots.Count;
+                    slots.Add(new LevelCExporter.LevelTextureSlot(name, tints));
+                    slotIndex[(name, tintKey)] = index;
+                }
+
+                slotsByTints[tints][name] = index;
+            }
+        }
+
+        var chunkSlots = new Dictionary<string, IReadOnlyDictionary<string, int>>(StringComparer.Ordinal);
+        var chunkColours = new Dictionary<string, IReadOnlyDictionary<string, (byte R, byte G, byte B)>>(StringComparer.Ordinal);
+        foreach (AreaPlanEntry section in entry.Areas.OrderBy(a => a.AreaNumber))
+        {
+            BlockTints tints = section.Area.Tints;
+            Dictionary<string, int> sectionSlots = slotsByTints[tints];
+            Dictionary<string, (byte R, byte G, byte B)> sectionColours = tintData[tints];
+            foreach (Chunk chunk in section.Chunks)
+            {
+                chunkSlots[chunk.Name] = sectionSlots;
+                chunkColours[chunk.Name] = sectionColours;
+            }
+        }
+
+        return new LevelTexturePlan(slots, chunkSlots, chunkColours);
+    }
+
     /// <summary>
     /// Halve the textures whose faces overflow the s16 UV range, for the
     /// whole plan, before any model is emitted. One block still maps to one
@@ -458,30 +637,33 @@ public static class ModExporter
         var zones = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (LevelPlanEntry entry in plan)
         {
-            foreach (Chunk chunk in entry.Chunks)
+            foreach (AreaPlanEntry section in entry.Areas)
             {
-                foreach (Face face in chunk.Faces)
+                foreach (Chunk chunk in section.Chunks)
                 {
-                    if (face.Layer == "hidden" || string.IsNullOrEmpty(face.Tex)
-                        || face.Tex == "none" || LevelCExporter.Pass(face, true) == LevelCExporter.FacePass.None)
+                    foreach (Face face in chunk.Faces)
                     {
-                        continue;
-                    }
-
-                    string tex = face.Tex;
-                    int current = targets.TryGetValue(tex, out int target) ? target : bank.SizeOf(tex);
-                    int size = current;
-                    while (size > 1 && !LevelCExporter.UvFits(face, size))
-                    {
-                        size /= 2;
-                    }
-
-                    if (size < current)
-                    {
-                        targets[tex] = size;
-                        if (!zones.ContainsKey(tex))
+                        if (face.Layer == "hidden" || string.IsNullOrEmpty(face.Tex)
+                            || face.Tex == "none" || LevelCExporter.Pass(face, true) == LevelCExporter.FacePass.None)
                         {
-                            zones[tex] = entry.Zone.Name;
+                            continue;
+                        }
+
+                        string tex = face.Tex;
+                        int current = targets.TryGetValue(tex, out int target) ? target : bank.SizeOf(tex);
+                        int size = current;
+                        while (size > 1 && !LevelCExporter.UvFits(face, size))
+                        {
+                            size /= 2;
+                        }
+
+                        if (size < current)
+                        {
+                            targets[tex] = size;
+                            if (!zones.ContainsKey(tex))
+                            {
+                                zones[tex] = entry.Zone.Name;
+                            }
                         }
                     }
                 }
@@ -522,7 +704,9 @@ public static class ModExporter
         double scale,
         Vec3d centre,
         bool textures,
-        IReadOnlyDictionary<string, (byte R, byte G, byte B)> colours,
+        IReadOnlyList<LevelCExporter.LevelTextureSlot> textureSlots,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, int>> chunkSlots,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, (byte R, byte G, byte B)>> chunkColours,
         TextureBank bank,
         List<string> warnings)
     {
@@ -531,7 +715,8 @@ public static class ModExporter
             try
             {
                 return LevelCExporter.EmitLevelModel(
-                    lvl, chunks, scale, centre, textures, colours, BlockTextures.TexSize, bank.Sizes);
+                    lvl, chunks, scale, centre, textures, BlockTextures.TexSize, bank.Sizes,
+                    textureSlots, chunkSlots, chunkColours);
             }
             catch (LevelCExporter.TextureUvOverflowException overflow)
             {
@@ -631,6 +816,12 @@ public static class ModExporter
         return courses;
     }
 
+    /// <summary>Fallback average of the water texture when the pack has no water_still.</summary>
+    private static (byte R, byte G, byte B) WaterFallbackAverage(BlockTint water) =>
+        ((byte)Math.Min(255, Math.Round(56 * water.R / 80.0)),
+         (byte)Math.Min(255, Math.Round(116 * water.G / 150.0)),
+         (byte)Math.Min(255, Math.Round(190 * water.B / 255.0)));
+
     /// <summary>Block-unit water box -> engine-unit collision box, surface lowered by 1/16 block.</summary>
     public static WaterBox ToEngineWaterBox(WaterBox box, double scale, Vec3d centre) => new(
         (int)Math.Round((box.X1 - centre.X) * scale),
@@ -676,7 +867,7 @@ public static class ModExporter
     }
 
     private static double LevelSpan(
-        Zone zone, IReadOnlyList<Chunk> chunks, Vec3d centre, double scale, double topY)
+        IZoneData zone, IReadOnlyList<Chunk> chunks, Vec3d centre, double scale, double topY)
     {
         double worst = 0;
         foreach (Chunk chunk in chunks)
@@ -708,22 +899,26 @@ public static class ModExporter
     }
 
     /// <summary>
-    /// Teleporters of one zone. A destination that is a replaced course or the
-    /// hub becomes an engine warp node and a bhvWarp/bhvWarpPipe (option C); a
-    /// new level keeps the Lua trigger, because its number is only known at
-    /// runtime. The returned positions are level-local units.
+    /// Teleporters of one section. A destination that is a replaced course or
+    /// the hub becomes an engine warp node and a bhvWarp/bhvWarpPipe (option C);
+    /// a new level (or a new-level section) keeps the Lua trigger, because its
+    /// number is only known at runtime. A warp to the same section is ignored.
+    /// The returned positions are area-local units.
     /// </summary>
     private static List<WarpInfo> BuildWarps(
         LevelPlanEntry entry,
+        AreaPlanEntry source,
         IReadOnlyList<LevelPlanEntry> plan,
         Project project,
         string markerModel,
         List<string> warnings)
     {
         Zone zone = entry.Zone;
+        ZoneArea area = source.Area;
+        string label = $"zone '{zone.Name} / {area.Name}'";
         var warps = new List<WarpInfo>();
         int nextNode = 0x10;
-        foreach (PlacedObject obj in zone.Objects)
+        foreach (PlacedObject obj in area.Objects)
         {
             if (!ProjectNames.IsWarp(obj.Kind))
             {
@@ -733,10 +928,17 @@ public static class ModExporter
             Zone? targetZone = obj.Target >= 0 && obj.Target < project.Zones.Count
                 ? project.Zones[obj.Target]
                 : null;
-            if (targetZone is null || ReferenceEquals(targetZone, zone))
+            if (targetZone is null)
             {
                 LevelObjects.Warn(warnings,
-                    $"zone '{zone.Name}': {obj.Kind} without a valid destination skipped");
+                    $"{label}: {obj.Kind} without a valid destination skipped");
+                continue;
+            }
+
+            // Same level and same section: a teleporter back to where Mario
+            // already stands is ignored.
+            if (ReferenceEquals(targetZone, zone) && obj.TargetArea == source.AreaIndex)
+            {
                 continue;
             }
 
@@ -753,16 +955,26 @@ public static class ModExporter
             if (targetIndex < 0)
             {
                 LevelObjects.Warn(warnings,
-                    $"zone '{zone.Name}': teleporter destination '{targetZone.Name}' has no structure; skipped");
+                    $"{label}: teleporter destination '{targetZone.Name}' has no structure; skipped");
                 continue;
             }
 
             LevelPlanEntry target = plan[targetIndex];
+            AreaPlanEntry? destArea = target.Areas
+                .FirstOrDefault(a => a.AreaIndex == obj.TargetArea);
+            if (destArea is null)
+            {
+                LevelObjects.Warn(warnings,
+                    $"{label}: teleporter destination '{targetZone.Name}' section " +
+                    $"{obj.TargetArea + 1} has no structure; skipped");
+                continue;
+            }
+
             bool vanilla = target.IsVanilla && target.LevelConst.Length > 0;
             if (vanilla && nextNode > 0x7F)
             {
                 LevelObjects.Warn(warnings,
-                    $"zone '{zone.Name}': more than 112 engine warps, the next teleporter stays a Lua trigger");
+                    $"{label}: more than 112 engine warps, the next teleporter stays a Lua trigger");
                 vanilla = false;
             }
 
@@ -773,18 +985,20 @@ public static class ModExporter
             }
 
             bool pipe = obj.Kind == ProjectNames.WarpPipeKind;
-            double floorY = LevelObjects.FloorNear(zone.Structure, obj.X, obj.Z, obj.Y) ?? obj.Y;
+            double floorY = LevelObjects.FloorNear(area.Structure, obj.X, obj.Z, obj.Y) ?? obj.Y;
             // an engine warp sits on the floor, where Mario's hitbox can reach
             // it; the Lua ring keeps its marker height
             double tpY = vanilla || pipe
                 ? floorY
-                : MarkerLevelY(zone, obj.X, obj.Z, obj.Y, obj.Kind);
-            (int x, int y, int z) = LevelObjects.LevelPoint(obj.X, tpY, obj.Z, entry.Scale, entry.Centre);
+                : MarkerLevelY(area, obj.X, obj.Z, obj.Y, obj.Kind);
+            (int x, int y, int z) = LevelObjects.LevelPoint(
+                obj.X, tpY, obj.Z, source.Scale, source.Centre);
             string model = pipe ? "MODEL_BITS_WARP_PIPE" : markerModel;
             int yaw = ((obj.Facing % 360) + 360) % 360;
             warps.Add(new WarpInfo(
                 x, y, z, targetIndex, model, pipe,
-                vanilla, vanilla ? target.LevelConst : "0", yaw, node, obj));
+                vanilla, vanilla ? target.LevelConst : "0", yaw, node, obj,
+                destArea.AreaNumber));
         }
 
         return warps;
@@ -805,11 +1019,28 @@ public static class ModExporter
         IReadOnlyList<LevelPlanEntry> plan,
         List<string> warnings)
     {
+        var shared = new Dictionary<int, int>();
+        var returns = new Dictionary<int, (int Node, int Area)>();
+        List<HubEntry> entries = BuildHubEntries(
+            hub, hub.EntryArea, hubWarps, plan, shared, returns, warnings);
+        return (entries, shared);
+    }
+
+    public static List<HubEntry> BuildHubEntries(
+        LevelPlanEntry hub,
+        AreaPlanEntry hubArea,
+        IReadOnlyList<WarpInfo> hubWarps,
+        IReadOnlyList<LevelPlanEntry> plan,
+        Dictionary<int, int> sharedNodes,
+        Dictionary<int, (int Node, int Area)> returns,
+        List<string> warnings)
+    {
         var entries = new List<HubEntry>();
-        var byCourse = new Dictionary<int, int>();
+        ZoneArea area = hubArea.Area;
+        string label = $"hub '{hub.Zone.Name} / {area.Name}'";
         foreach (WarpInfo warp in hubWarps)
         {
-            if (!warp.Vanilla)
+            if (!warp.Vanilla || warp.Target < 0 || warp.Target >= plan.Count)
             {
                 continue;
             }
@@ -820,19 +1051,22 @@ public static class ModExporter
                 continue;
             }
 
-            if (byCourse.TryGetValue(target.Course, out int firstNode))
+            // One entry node per replaced course, away from the teleporter
+            // trigger so a returning Mario does not immediately warp back out.
+            // A course has one hub return target across the whole level.
+            int node = 0x80 + target.Course;
+            if (sharedNodes.ContainsKey(target.Course))
             {
+                (int firstNode, int firstArea) = returns[target.Course];
                 LevelObjects.Warn(warnings,
-                    $"hub '{hub.Zone.Name}': more than one teleporter leads to " +
+                    $"{label}: more than one teleporter leads to " +
                     $"'{target.LevelName}' (course {target.Course}); the course entry stays " +
-                    $"node 0x{firstNode:X2}, set by the first teleporter");
+                    $"node 0x{firstNode:X2}, area {firstArea}, set by the first teleporter");
                 continue;
             }
 
-            // One node per course, away from the teleporter trigger so a
-            // returning Mario does not immediately warp back out.
-            int node = 0x80 + target.Course;
-            byCourse[target.Course] = node;
+            sharedNodes[target.Course] = node;
+            returns[target.Course] = (node, hubArea.AreaNumber);
 
             double angle = warp.Yaw * Math.PI / 180.0;
             // a pipe is solid: clear its 154-unit collision plus Mario's radius
@@ -843,12 +1077,12 @@ public static class ModExporter
             // The back point can stand on another block (a stair, a ledge):
             // take the floor there, not the teleporter's floor, then lift the
             // marker like the 0x0A spawn.
-            double bx = backX / hub.Scale + hub.Centre.X;
-            double bz = backZ / hub.Scale + hub.Centre.Z;
-            double by = warp.Y / hub.Scale + hub.Centre.Y;
-            List<double> floors = LevelObjects.FloorLevels(hub.Zone.Structure, bx, bz);
+            double bx = backX / hub.Scale + hubArea.Centre.X;
+            double bz = backZ / hub.Scale + hubArea.Centre.Z;
+            double by = warp.Y / hub.Scale + hubArea.Centre.Y;
+            List<double> floors = LevelObjects.FloorLevels(area.Structure, bx, bz);
             double top;
-            if (hub.Zone.Structure is null)
+            if (area.Structure is null)
             {
                 top = by;
             }
@@ -857,7 +1091,7 @@ public static class ModExporter
                 if (floors.Count == 0)
                 {
                     throw new InvalidOperationException(
-                        $"hub entry in zone '{hub.Zone.Name}' has no floor at the back point " +
+                        $"hub entry in {label} has no floor at the back point " +
                         $"of the teleporter to '{target.LevelName}'; move the teleporter");
                 }
 
@@ -865,15 +1099,16 @@ public static class ModExporter
                 // the lowest floor above it.
                 double? below = floors.Where(f => f <= by + 1e-6)
                     .Select(f => (double?)f).Max();
-                top = SafeFloorY(hub.Zone, bx, bz, below ?? floors.Min(), "hub entry");
+                top = SafeFloorY(area, bx, bz, below ?? floors.Min(), "hub entry");
             }
 
-            int y = (int)Math.Round((top + LevelObjects.MarkerHeight - hub.Centre.Y) * hub.Scale);
+            int y = (int)Math.Round((top + LevelObjects.MarkerHeight - hubArea.Centre.Y) * hub.Scale);
 
-            entries.Add(new HubEntry(node, backX, y, backZ, LevelObjects.Sm64Angle(warp.Yaw + 180)));
+            entries.Add(new HubEntry(
+                node, backX, y, backZ, LevelObjects.Sm64Angle(warp.Yaw + 180), hubArea.AreaNumber));
         }
 
-        return (entries, byCourse);
+        return entries;
     }
 
     private static double ZoneDeathY(IReadOnlyList<Chunk> chunks, Vec3d centre, double scale)
@@ -911,7 +1146,7 @@ public static class ModExporter
     // spawn and marker heights
     // ---------------------------------------------------------------------
 
-    private static (double X, double Y, double Z, int Yaw) ZoneSpawn(Zone zone, double? topY)
+    private static (double X, double Y, double Z, int Yaw) ZoneSpawn(IZoneData zone, double? topY)
     {
         PlacedObject? spawn = zone.Objects.FirstOrDefault(o => o.Kind == "spawn");
         (int sx, int sy, int sz) = zone.Size;
@@ -929,7 +1164,7 @@ public static class ModExporter
         return (sx / 2.0, fallback + LevelObjects.MarkerHeight, sz / 2.0, 0);
     }
 
-    private static double MarkerLevelY(Zone zone, double x, double z, double markerY, string what)
+    private static double MarkerLevelY(IZoneData zone, double x, double z, double markerY, string what)
     {
         double baseY = SafeFloorY(zone, x, z, markerY, what);
         List<double> floors = LevelObjects.FloorLevels(zone.Structure, x, z);
@@ -942,7 +1177,7 @@ public static class ModExporter
         return baseY + LevelObjects.MarkerHeight;
     }
 
-    private static double SafeFloorY(Zone zone, double x, double z, double y, string what)
+    private static double SafeFloorY(IZoneData zone, double x, double z, double y, string what)
     {
         Structure? structure = zone.Structure;
         if (structure is null || LevelObjects.FloorLevels(structure, x, z).Count == 0)
@@ -954,14 +1189,14 @@ public static class ModExporter
         if (safe is null)
         {
             throw new InvalidOperationException(
-                $"{what} in zone '{zone.Name}' has no floor with 3 blocks of headroom; " +
+                $"{what} in zone '{zone.DisplayName}' has no floor with 3 blocks of headroom; " +
                 "move it to a safe floor in the editor");
         }
 
         return safe.Value;
     }
 
-    private static double? ColumnTop(Zone zone, double x, double z)
+    private static double? ColumnTop(IZoneData zone, double x, double z)
     {
         Structure? structure = zone.Structure;
         if (structure is null)
@@ -978,7 +1213,7 @@ public static class ModExporter
         return floors.Count > 0 ? floors.Max() : 0.0;
     }
 
-    private static double? FirstAir(Zone zone, double x, double z, double startY)
+    private static double? FirstAir(IZoneData zone, double x, double z, double startY)
     {
         Structure? structure = zone.Structure;
         if (structure is null)
@@ -1367,23 +1602,24 @@ public static class ModExporter
             return bank;
         }
 
-        /// <summary>Average colours of the raw textures with one zone's tints applied.</summary>
+        /// <summary>Average colours of the raw textures with one section's tints applied.</summary>
         public Dictionary<string, (byte R, byte G, byte B)> AveragesFor(BlockTints tints)
         {
             var averages = new Dictionary<string, (byte R, byte G, byte B)>(StringComparer.Ordinal);
-            IReadOnlyDictionary<string, (byte R, byte G, byte B)> table = BlockTextures.TintedTextures(tints);
             foreach ((string name, SKBitmap image) in _images)
             {
                 TextureImage texture = Bitmap.ToTextureImage(image);
+                (byte R, byte G, byte B)? applied = BlockTextures.AppliedTint(name, tints);
                 if (name == BlockTextures.GrassSideTexture)
                 {
-                    if (_images.TryGetValue(BlockTextures.GrassSideOverlayTexture, out SKBitmap? overlayImage))
+                    if (applied is { } sideTint
+                        && _images.TryGetValue(BlockTextures.GrassSideOverlayTexture, out SKBitmap? overlayImage))
                     {
                         texture = BlockTextures.CompositeGrassSide(
-                            texture, Bitmap.ToTextureImage(overlayImage), BlockTextures.GrassBlockTint(tints));
+                            texture, Bitmap.ToTextureImage(overlayImage), sideTint);
                     }
                 }
-                else if (table.TryGetValue(name, out (byte R, byte G, byte B) tint))
+                else if (applied is { } tint)
                 {
                     texture = BlockTextures.TintImage(texture, tint);
                 }
@@ -1439,21 +1675,22 @@ public static class ModExporter
                 return false;
             }
 
+            (byte R, byte G, byte B)? applied = BlockTextures.AppliedTint(name, tints);
             if (name == BlockTextures.GrassSideTexture)
             {
                 TextureImage composite = Bitmap.ToTextureImage(image);
-                if (_images.TryGetValue(BlockTextures.GrassSideOverlayTexture, out SKBitmap? overlayImage))
+                if (applied is { } sideTint
+                    && _images.TryGetValue(BlockTextures.GrassSideOverlayTexture, out SKBitmap? overlayImage))
                 {
                     composite = BlockTextures.CompositeGrassSide(
-                        composite, Bitmap.ToTextureImage(overlayImage), BlockTextures.GrassBlockTint(tints));
+                        composite, Bitmap.ToTextureImage(overlayImage), sideTint);
                 }
 
                 using SKBitmap composed = Bitmap.FromTextureImage(composite);
                 return Bitmap.SavePng(composed, path);
             }
 
-            IReadOnlyDictionary<string, (byte R, byte G, byte B)> table = BlockTextures.TintedTextures(tints);
-            if (!table.TryGetValue(name, out (byte R, byte G, byte B) tint))
+            if (applied is not { } tint)
             {
                 return Bitmap.SavePng(image, path);
             }

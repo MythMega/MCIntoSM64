@@ -91,7 +91,7 @@
         <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
 
-      <TabControl Grid.Column="0" MinWidth="430">
+      <TabControl x:Name="MainTabs" Grid.Column="0" MinWidth="430">
         <TabControl.ContextMenu>
           <ContextMenu>
             <MenuItem Header="Paramètre" Click="OnOpenSettings"/>
@@ -137,12 +137,51 @@
                 <Button Content="Renommer" Click="OnRenameZone"/>
                 <Button Content="×" Click="OnRemoveZone" Width="36"/>
               </StackPanel>
+              <TextBlock Text="Type de zone" Margin="0,8,0,0"/>
               <ComboBox x:Name="ZoneKindCombo" SelectionChanged="OnZoneKindChanged" HorizontalAlignment="Stretch"/>
               <TextBlock Text="Hub : remplace le château. Niveau : cours classique. Bonus : remplace un niveau secret (interrupteur) ; ses étoiles comptent comme étoiles secrètes du château (6 emplacements)."
                          FontSize="11" Foreground="#9FB4C8" TextWrapping="Wrap"/>
+              <Button x:Name="StarsButton" Content="Étoiles du niveau (toutes sections)…" Click="OnEditStars"
+                      HorizontalAlignment="Stretch" Margin="0,4,0,0"/>
+              <Separator Margin="0,8" Background="#2A3240"/>
+              <TextBlock Text="Arbre des sous-zones" FontWeight="SemiBold"/>
+              <TextBlock Text="Chaque section devient une aire (area) du même niveau SM64. L'ordre de la liste est l'ordre des aires."
+                         FontSize="11" Foreground="#9FB4C8" TextWrapping="Wrap"/>
+              <TreeView x:Name="AreaTree" MinHeight="110" MaxHeight="190" SelectionChanged="OnAreaTreeSelected"/>
+              <Button Content="Modifier la section sélectionnée → Objets" Click="OnEditSelectedArea"
+                      HorizontalAlignment="Stretch"
+                      ToolTip.Tip="Ouvre l'onglet Objets avec la zone et la section sélectionnées"/>
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <Button Content="+ Section" Click="OnAddArea" ToolTip.Tip="Ajouter une section (aire) à ce niveau"/>
+                <Button Content="Renommer" Click="OnRenameArea"/>
+                <Button Content="×" Click="OnRemoveArea" Width="36" ToolTip.Tip="Supprimer la section active"/>
+              </StackPanel>
+              <WrapPanel>
+                <Button Classes="palette" Content="↑ Monter" Click="OnMoveAreaUp" ToolTip.Tip="Monter la section dans l'ordre des aires"/>
+                <Button Classes="palette" Content="↓ Descendre" Click="OnMoveAreaDown" ToolTip.Tip="Descendre la section dans l'ordre des aires"/>
+                <Button Classes="palette" Content="Vérifier avant export" Click="OnCheckExport"/>
+              </WrapPanel>
+              <Separator Margin="0,8" Background="#2A3240"/>
+              <TextBlock Text="Section d'arrivée"/>
+              <ComboBox x:Name="EntryAreaCombo" SelectionChanged="OnEntryAreaChanged" HorizontalAlignment="Stretch"
+                        ToolTip.Tip="Section où arrive Mario quand une destination ne précise pas d'aire (zone d'arrivée)"/>
+              <TextBlock Text="Section active"/>
+              <ComboBox x:Name="AreaCombo" SelectionChanged="OnActiveAreaChanged" HorizontalAlignment="Stretch"/>
+              <TextBlock x:Name="AreaInfoText" FontSize="11" Foreground="#9FB4C8" TextWrapping="Wrap"/>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+
+        <TabItem Header="Section">
+          <ScrollViewer>
+            <StackPanel Margin="8" Spacing="6">
+              <TextBlock x:Name="SectionHeaderText" FontWeight="SemiBold" TextWrapping="Wrap"/>
+              <TextBlock Text="Parent"/>
+              <ComboBox x:Name="ParentZoneCombo" SelectionChanged="OnParentZoneChanged" HorizontalAlignment="Stretch"
+                        ToolTip.Tip="Zone (niveau) à laquelle cette section est rattachée"/>
               <Separator Margin="0,8" Background="#2A3240"/>
               <TextBlock Text="Retourner la structure" FontWeight="SemiBold"/>
-              <TextBlock Text="La structure et tous les objets de la zone tournent ensemble."
+              <TextBlock Text="La structure et tous les objets de la section tournent ensemble."
                          FontSize="11" Foreground="#9FB4C8" TextWrapping="Wrap"/>
               <StackPanel x:Name="TransformButtons" Spacing="4">
                 <WrapPanel>
@@ -158,20 +197,24 @@
                           ToolTip.Tip="Miroir avant-arrière, axe Z (longueur)"/>
                 </WrapPanel>
               </StackPanel>
-              <Button x:Name="StarsButton" Content="Étoiles de la zone…" Click="OnEditStars"
-                      HorizontalAlignment="Stretch"/>
-              <TextBlock Text="Ciel de la zone (skybox)" Margin="0,8,0,0"/>
+              <TextBlock Text="Ciel de la section (skybox)" Margin="0,8,0,0"/>
               <ComboBox x:Name="SkyboxCombo" HorizontalAlignment="Stretch" SelectionChanged="OnSkyboxChanged"/>
               <TextBlock x:Name="SkyboxImageText" Foreground="#9FB4C8" FontSize="11" TextWrapping="Wrap"/>
               <StackPanel Orientation="Horizontal" Spacing="4">
                 <Button Content="Choisir une image…" Click="OnPickSkyboxImage"/>
                 <Button Content="Retirer l'image" Click="OnClearSkyboxImage"/>
               </StackPanel>
-              <Separator Margin="0,8" Background="#2A3240"/>
-              <TextBlock Text="Couleurs des blocs gris" FontWeight="SemiBold"/>
-              <TextBlock Text="Couleur multipliée aux textures grises. Chaque zone garde ses propres couleurs."
+              <TextBlock Text="Chaque section peut avoir son propre ciel. Une image personnalisée est partagée par tout le niveau : la première sert à l'export."
                          FontSize="11" Foreground="#9FB4C8" TextWrapping="Wrap"/>
-              <Grid ColumnDefinitions="*,140" RowDefinitions="Auto,Auto,Auto" RowSpacing="4">
+              <Separator Margin="0,8" Background="#2A3240"/>
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Text="Couleurs des blocs gris" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <Button Grid.Column="1" x:Name="TintPresetButton" Content="Preset" Click="OnTintPresets"
+                        ToolTip.Tip="Choisir un preset de couleurs, ou sauvegarder les couleurs actuelles"/>
+              </Grid>
+              <TextBlock Text="Couleur multipliée aux textures grises, et à l'eau (l'alpha de l'eau est gardé). Chaque section applique ses 4 couleurs à ses propres textures exportées."
+                         FontSize="11" Foreground="#9FB4C8" TextWrapping="Wrap"/>
+              <Grid ColumnDefinitions="*,140" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="4">
                 <TextBlock Grid.Row="0" Grid.Column="0" Text="Feuilles (leaves)" VerticalAlignment="Center"/>
                 <ColorPicker Grid.Row="0" Grid.Column="1" x:Name="LeavesTintPicker" Tag="leaves"
                              ColorChanged="OnTintColorChanged" IsAlphaEnabled="False" IsAlphaVisible="False"
@@ -187,6 +230,11 @@
                              ColorChanged="OnTintColorChanged" IsAlphaEnabled="False" IsAlphaVisible="False"
                              HorizontalAlignment="Stretch"
                              ToolTip.Tip="Couleur multipliée aux textures de grass_block"/>
+                <TextBlock Grid.Row="3" Grid.Column="0" Text="Eau (water)" VerticalAlignment="Center"/>
+                <ColorPicker Grid.Row="3" Grid.Column="1" x:Name="WaterTintPicker" Tag="water"
+                             ColorChanged="OnTintColorChanged" IsAlphaEnabled="False" IsAlphaVisible="False"
+                             HorizontalAlignment="Stretch"
+                             ToolTip.Tip="Couleur multipliée à water_still et water_flow ; l'alpha de l'eau est gardé"/>
               </Grid>
               <Separator Margin="0,8" Background="#2A3240"/>
               <TextBlock Text="Infos pièces" FontWeight="SemiBold"/>
@@ -273,7 +321,7 @@
           </Grid>
         </TabItem>
 
-        <TabItem Header="Objets">
+        <TabItem x:Name="ObjectsTab" Header="Objets">
           <Grid RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" Margin="8">
             <StackPanel Grid.Row="0" Spacing="4">
               <TextBlock Text="Choisir une catégorie, puis cliquer sur la surface pour placer."
