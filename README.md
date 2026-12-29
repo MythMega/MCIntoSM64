@@ -151,3 +151,20 @@ App/POCPython-GPU/.venv/Scripts/python.exe tools/texture_parity.py \
 ```
 
 Status and remaining gaps: [docs/PORT-STATUS.md](docs/PORT-STATUS.md).
+
+
+# creating a mod
+
+## install required
+required :
+- Minecraft 26.3 +
+- litematica / worldedit / structure block knowledge
+
+optional :
+- [SM64intoMC Data Pack](https://github.com/MythMega/MCIntoSM64-Datapack) -> allow you to easy place mobs and objects through Minecraft
+- Axiom -> allow you to edit move and view name of every sm64 objects you placed in the map
+- [SM64intoMC_RessourcePack](https://github.com/MythMega/MCIntoSM64-RessourcePack) -> allow you to place items without commands -> search for it in your inventory tab, __require SM64intoMC Data Pack__
+
+
+## Create worlds
+(tbd)
